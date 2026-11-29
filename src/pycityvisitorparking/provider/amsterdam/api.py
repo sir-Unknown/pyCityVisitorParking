@@ -634,34 +634,50 @@ class Provider(BaseProvider):
         today = self._now().astimezone(_LOCAL_TZ).date()
         time_frame_data = await self._fetch_time_frame_data(machine_number)
         if not isinstance(time_frame_data, list):
-            self._plogger.debug("cost calculation returned no weekly paid parking schedule")
+            self._plogger.debug(
+                "weekly paid parking schedule has unexpected type: %s",
+                type(time_frame_data).__name__,
+            )
+            return []
+        self._plogger.debug(
+            "weekly paid parking schedule: %s",
+            self._describe_time_frame_data(time_frame_data),
+        )
         entries: list[tuple[PaidHoursBlock, bool]] = []
         for offset in range(days + 1):
             target_date = today + timedelta(days=offset)
             entries.extend(self._map_time_frame_data_for_date(time_frame_data, target_date))
-        if isinstance(time_frame_data, list) and not entries:
-            # The schedule format is only known from the portal bundle; describe what
-            # arrived so a debug log shows why no block was read.
-            self._plogger.debug(
-                "weekly paid parking schedule has no readable blocks: %s",
-                self._describe_time_frame_data(time_frame_data),
-            )
         return self._filter_paid_hours(entries)
 
     def _describe_time_frame_data(self, raw: list[Any]) -> str:
-        """Return the shape of a weekly schedule: day types, block keys, time values."""
+        """Describe schedule structure and parsing results without logging response values."""
         days = [type(day).__name__ if not isinstance(day, list) else len(day) for day in raw]
-        first_block = next(
-            (block for day in raw if isinstance(day, list) for block in day),
-            None,
+        blocks = accepted = 0
+        reasons: dict[str, int] = {}
+        for day in raw:
+            if not isinstance(day, list):
+                reason = f"day:{type(day).__name__}:expected_list"
+                reasons[reason] = reasons.get(reason, 0) + 1
+                continue
+            for block in day:
+                blocks += 1
+                if not isinstance(block, dict):
+                    reason = f"block:{type(block).__name__}:expected_object"
+                    reasons[reason] = reasons.get(reason, 0) + 1
+                    continue
+                valid = True
+                for field in ("startTime", "endTime"):
+                    value = block.get(field)
+                    if self._parse_time_frame_value(value) is None:
+                        problem = "missing" if field not in block else "invalid_HHmm"
+                        reason = f"{field}:{type(value).__name__}:{problem}"
+                        reasons[reason] = reasons.get(reason, 0) + 1
+                        valid = False
+                accepted += valid
+        return (
+            f"days={days} blocks={blocks} accepted={accepted} "
+            f"rejected={blocks - accepted} reasons={reasons}"
         )
-        if not isinstance(first_block, dict):
-            return f"days={days} first_block={type(first_block).__name__}"
-        # Clock times are not personal data; other values are left out.
-        times = {
-            key: first_block.get(key) for key in ("startTime", "endTime") if key in first_block
-        }
-        return f"days={days} first_block_keys={sorted(first_block)} times={times!r}"
 
     async def _fetch_time_frame_data(self, machine_number: int | None) -> Any:
         """Return the weekly paid parking schedule from a cost calculation.
@@ -693,23 +709,24 @@ class Provider(BaseProvider):
             allow_reauth=True,
             auth_required=True,
         )
-        time_frame_data = self._extract_time_frame_data(data)
-        if time_frame_data is None:
-            # Only the key names are logged; the values hold amounts and ids.
-            self._plogger.debug(
-                "cost calculation response has no time_frame_data; keys: %s",
-                sorted(data) if isinstance(data, dict) else type(data).__name__,
-            )
-        return time_frame_data
-
-    def _extract_time_frame_data(self, data: Any) -> Any:
+        source = "missing"
+        time_frame_data = None
         if isinstance(data, dict):
             if "time_frame_data" in data:
-                return data.get("time_frame_data")
-            nested = data.get("parking_session_balance")
-            if isinstance(nested, dict) and "time_frame_data" in nested:
-                return nested.get("time_frame_data")
-        return None
+                source = "response"
+                time_frame_data = data["time_frame_data"]
+            else:
+                nested = data.get("parking_session_balance")
+                if isinstance(nested, dict) and "time_frame_data" in nested:
+                    source = "parking_session_balance"
+                    time_frame_data = nested["time_frame_data"]
+        # Only fixed source labels and types are logged, never response keys or values.
+        self._plogger.debug(
+            "cost calculation time_frame_data: source=%s type=%s",
+            source,
+            type(time_frame_data).__name__,
+        )
+        return time_frame_data
 
     def _map_time_frame_data_for_date(
         self,
@@ -748,13 +765,21 @@ class Provider(BaseProvider):
         return entries
 
     def _parse_time_frame_value(self, value: Any) -> time | None:
-        if not isinstance(value, str):
+        """Parse an integer or ASCII digit string as HHmm, as the portal does."""
+        if isinstance(value, bool):
             return None
-        text = value.strip()
-        if len(text) != 4 or not text.isdigit():
+        if isinstance(value, int):
+            number = value
+        elif isinstance(value, str):
+            text = value.strip()
+            if not 1 <= len(text) <= 4 or not text.isascii() or not text.isdigit():
+                return None
+            number = int(text)
+        else:
             return None
-        hour = int(text[:2])
-        minute = int(text[2:])
+        if number < 0:
+            return None
+        hour, minute = divmod(number, 100)
         if hour > 23 or minute > 59:
             return None
         return time(hour, minute)

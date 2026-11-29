@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -14,9 +15,15 @@ from pycityvisitorparking.exceptions import (
     ServiceUnavailableError,
     ValidationError,
 )
-from pycityvisitorparking.models import BALANCE_UNIT_MINUTE, Balance, ReservationTarget
+from pycityvisitorparking.models import (
+    BALANCE_UNIT_MINUTE,
+    Balance,
+    PaidHoursBlock,
+    ReservationTarget,
+)
 from pycityvisitorparking.provider.amsterdam.api import Provider
 from pycityvisitorparking.provider.loader import ProviderManifest
+from pycityvisitorparking.util import format_utc_timestamp
 
 
 def _token(payload: dict[str, Any]) -> str:
@@ -263,20 +270,186 @@ async def test_default_machine_is_the_only_listed_target() -> None:
     assert provider.info.reservation_target_selection == "free_input"
 
 
-async def test_fetch_all_gives_the_default_target_the_permit_paid_hours() -> None:
-    weekly = {"time_frame_data": [[{"startTime": "0900", "endTime": "2100"}] for _ in range(7)]}
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    ("start", "end", "expected_start", "expected_end"),
+    [
+        ("0900", "1900", "2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z"),
+        (900, 1900, "2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z"),
+        ("900", "1900", "2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z"),
+        (0, 100, "2029-12-31T23:00:00Z", "2030-01-01T00:00:00Z"),
+        ("0", "100", "2029-12-31T23:00:00Z", "2030-01-01T00:00:00Z"),
+        ("0000", "0100", "2029-12-31T23:00:00Z", "2030-01-01T00:00:00Z"),
+        (1900, 0, "2030-01-01T18:00:00Z", "2030-01-01T23:00:00Z"),
+        ("1900", "0", "2030-01-01T18:00:00Z", "2030-01-01T23:00:00Z"),
+    ],
+)
+async def test_fetch_all_gives_the_default_target_the_permit_paid_hours(
+    start: object,
+    end: object,
+    expected_start: str,
+    expected_end: str,
+    nested: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weekly = {"time_frame_data": [[{"startTime": start, "endTime": end}] for _ in range(7)]}
+    if nested:
+        weekly = {"parking_session_balance": weekly}
+    session = _RoutedSession(
+        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(weekly)]})
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    permit, _reservations, _favorites, targets = await provider.fetch_all()
+
+    assert len(permit.paid_hours) == 15
+    assert permit.paid_hours[0] == PaidHoursBlock(expected_start, expected_end)
+    assert [target.id for target in targets] == ["1111"]
+    assert targets[0].paid_hours == permit.paid_hours
+    assert len(session.calls_to("/parking_session/cost_calculator")) == 1
+
+
+@pytest.mark.parametrize("field", ["startTime", "endTime"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        True,
+        False,
+        900.0,
+        900.5,
+        None,
+        {},
+        [],
+        "",
+        "09:00",
+        "09000",
+        "٠٩٠٠",
+        "-900",
+        -900,
+        2400,
+        "2360",
+        "1260",
+    ],
+)
+async def test_invalid_clock_values_do_not_create_paid_hours(field: str, value: object) -> None:
+    block = {"startTime": 900, "endTime": 1900, field: value}
+    weekly = {"time_frame_data": [[block] for _ in range(7)]}
     session = _RoutedSession(
         _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(weekly)]})
     )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
 
-    permit, _reservations, _favorites, targets = await provider.fetch_all()
+    permit = await provider.get_permit()
 
-    assert len(permit.paid_hours) == 15
-    assert [target.id for target in targets] == ["1111"]
-    assert targets[0].paid_hours == permit.paid_hours
-    assert len(session.calls_to("/parking_session/cost_calculator")) == 1
+    assert permit.paid_hours == []
+
+
+@pytest.mark.parametrize(
+    ("response", "diagnostic"),
+    [
+        (
+            {"private-response-key": "secret-value"},
+            "source=missing type=NoneType",
+        ),
+        (
+            {"time_frame_data": None},
+            "source=response type=NoneType",
+        ),
+        (
+            {"time_frame_data": {"private-response-key": "secret-value"}},
+            "unexpected type: dict",
+        ),
+        (
+            {"time_frame_data": []},
+            "days=[] blocks=0 accepted=0 rejected=0",
+        ),
+        (
+            {"parking_session_balance": {"time_frame_data": []}},
+            "source=parking_session_balance type=list",
+        ),
+        (
+            {"time_frame_data": [[] for _ in range(7)]},
+            "days=[0, 0, 0, 0, 0, 0, 0] blocks=0 accepted=0 rejected=0",
+        ),
+        (
+            {"time_frame_data": [{"private-response-key": "secret-value"}]},
+            "day:dict:expected_list",
+        ),
+    ],
+)
+async def test_missing_or_empty_paid_hours_have_private_diagnostics(
+    response: object, diagnostic: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _RoutedSession(
+        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(response)]})
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+
+    with caplog.at_level(logging.DEBUG, logger="pycityvisitorparking"):
+        permit = await provider.get_permit()
+
+    assert permit.paid_hours == []
+    assert diagnostic in caplog.text
+    assert "private-response-key" not in caplog.text
+    assert "secret-value" not in caplog.text
+
+
+async def test_partially_readable_schedule_keeps_valid_hours_without_logging_private_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    response = {
+        "time_frame_data": [
+            [
+                {"startTime": 900, "endTime": 1900},
+                {
+                    "startTime": "private-clock-value",
+                    "endTime": True,
+                    "private-response-key": "secret-value",
+                },
+                {"startTime": 900},
+                "private-block-value",
+            ]
+            for _ in range(7)
+        ]
+    }
+    session = _RoutedSession(
+        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(response)]})
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    with caplog.at_level(logging.DEBUG, logger="pycityvisitorparking"):
+        permit = await provider.get_permit()
+
+    expected_start = datetime(2030, 1, 1, 8, tzinfo=UTC)
+    expected_end = datetime(2030, 1, 1, 18, tzinfo=UTC)
+    assert permit.paid_hours == [
+        PaidHoursBlock(
+            format_utc_timestamp(expected_start + timedelta(days=day)),
+            format_utc_timestamp(expected_end + timedelta(days=day)),
+        )
+        for day in range(15)
+    ]
+    assert "blocks=28 accepted=7 rejected=21" in caplog.text
+    for reason in (
+        "startTime:str:invalid_HHmm",
+        "endTime:bool:invalid_HHmm",
+        "endTime:NoneType:missing",
+        "block:str:expected_object",
+    ):
+        assert reason in caplog.text
+    for private in (
+        "private-clock-value",
+        "private-response-key",
+        "secret-value",
+        "private-block-value",
+    ):
+        assert private not in caplog.text
 
 
 def _weekly(start: str, end: str) -> _FakeResponse:

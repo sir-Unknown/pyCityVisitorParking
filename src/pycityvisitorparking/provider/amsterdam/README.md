@@ -96,6 +96,17 @@ provider exposes the machine as a reservation target with
   over today and the next 14 days. Whether public holidays deviate from this
   schedule is unknown. If the calculation fails, `paid_hours` is empty and the
   reason is logged at debug level.
+- Weekly clock values accept integers and ASCII digit strings in `HHmm` form,
+  with or without leading zeros (`900`, `"900"`, and `"0900"` all mean 09:00).
+  Midnight is `0` or `"0000"`. Booleans, floats, invalid clock times, and
+  unsupported formats are rejected; valid blocks in the same schedule are kept.
+- Debug logging distinguishes a missing `time_frame_data` field from a null,
+  unexpected, or empty schedule. A weekly summary reports day shapes, accepted
+  and rejected block counts, and rejected field types/reasons, never response
+  values or arbitrary response keys. To investigate missing hours, enable
+  `pycityvisitorparking` debug logging and refresh the permit; no reservation
+  needs to be created. An empty `paid_hours` list can indicate missing data,
+  not just free parking; do not use it alone to automatically end reservations.
 - `start_reservation` sends the parking machine fields described in
   [Parking machine](#parking-machine). Like the portal, a start before the
   permit's `validity.started_at` is moved to that moment.

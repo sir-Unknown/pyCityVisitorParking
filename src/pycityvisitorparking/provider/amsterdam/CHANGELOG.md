@@ -21,4 +21,5 @@
 - Request parking sessions newest first (`sort=parking_session_id:desc`), like the portal, so open sessions stay on the first page.
 - Calculate `paid_hours` for a one-hour period from now instead of today from midnight; the portal never calculates a period in the past. Log why the paid hours could not be fetched at debug level.
 - Use `client_product_id` as `Permit.id` instead of the login `username`, which is the meldcode and therefore a credential.
-- Log at debug level why `paid_hours` stay empty: the keys of a cost calculation response without `time_frame_data`, or the shape of a weekly schedule without readable blocks (day sizes, block keys, clock times).
+- Accept weekly clock values as integers or ASCII digit strings without leading zeros, matching the portal; retain strict hour/minute validation and reject booleans and floats.
+- Report the source/type of `time_frame_data` and weekly accepted/rejected block counts with field types and rejection reasons at debug level, without logging response values or arbitrary response keys.

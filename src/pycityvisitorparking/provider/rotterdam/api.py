@@ -88,6 +88,9 @@ def _values(values: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 class Provider(BaseProvider):
     """Provider for Rotterdam visitor parking (Mendix based portal)."""
 
+    # Runtime actions, entity names and parking-time windows of Mendix objects.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"TotTijd", "VanafTijd", "action", "objectType"})
+
     def __init__(
         self,
         session: aiohttp.ClientSession,

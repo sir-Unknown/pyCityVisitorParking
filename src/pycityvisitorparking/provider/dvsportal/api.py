@@ -35,6 +35,9 @@ from .transport import PortalTransport
 class Provider(BaseProvider):
     """Provider for DVS Portal with split mapping and transport internals."""
 
+    # Paid hours, balance and zone of a permit.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"Balance", "BlockTimes", "ZoneCode"})
+
     def __init__(
         self,
         session: _HttpSession,

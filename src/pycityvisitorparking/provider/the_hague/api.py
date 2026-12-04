@@ -49,6 +49,9 @@ _ERROR_MESSAGES = {
 class Provider(BaseProvider):
     """Provider for The Hague visitor parking."""
 
+    # Paid hours, zone and balance of the account.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"debit_minutes", "zone", "zone_validity"})
+
     def __init__(
         self,
         session: aiohttp.ClientSession,

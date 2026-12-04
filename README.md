@@ -182,6 +182,10 @@ returned as `Reservation.reservation_target_id`; updating a reservation never ch
 `fetch_all()` returns `(permit, reservations, favorites, targets)`, so a refresh gets the targets without a second round of requests.
 Target ids are opaque strings; provider-native values stay inside the provider.
 
+### Diagnostics
+
+`provider.diagnostics()` returns the latest provider requests and responses for a diagnostics download, without making a request. Paths lose their query and identifiers; values are replaced by their type, except for fields the provider marks as safe (such as paid-hours schedules). Credentials, tokens, license plates and other personal data are never included. The content follows the provider's own API and may change in any release: pass it on unchanged and do not read fields from it.
+
 ---
 
 ## Common usage

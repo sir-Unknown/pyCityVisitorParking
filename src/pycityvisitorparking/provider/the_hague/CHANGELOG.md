@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `diagnostics()` shows the values of `zone_validity`, `zone` and `debit_minutes`; all other values only by type.
+
 ## 0.6.0
 
 - A `start_reservation` start in the past ("start now") is sent as the current time; a later start is sent unchanged. A refused start (`pv74`) raises `ProviderError` with `error_code="provider_rejected"`. See README design decision D1.

@@ -562,3 +562,89 @@ def test_info_reports_the_manifest_balance_units() -> None:
     )
     provider = _DummyProvider(_SequenceSession([]), manifest, base_url="https://e.com")
     assert provider.info.balance_units == ("MINUTE", "EURO")
+
+
+class _SafeKeysProvider(_DummyProvider):
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"paid_hours"})
+
+
+def _diagnostics_provider(results: list[object]) -> _SafeKeysProvider:
+    provider = _SafeKeysProvider(_SequenceSession(results), _manifest(), base_url="https://e.com")
+    provider._now = lambda: datetime(2030, 1, 1, 10, tzinfo=UTC)  # type: ignore[method-assign]
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
+    response = {
+        "paid_hours": [{"start": "09:00", "end": 1800}],
+        "license_plate": "AB12CD",
+        "balance": 42,
+        "active": True,
+        "items": [1, 2, 3, 4, 5],
+    }
+    provider = _diagnostics_provider([_FakeResponse(json_data=response)])
+
+    await provider._request_json(
+        "post",
+        "/v1/permit/12345/edit?plate=AB12CD",
+        json={"license_plate": "AB12CD", "password": "secret"},
+    )
+
+    assert provider.diagnostics() == {
+        "provider_id": "dummy",
+        "responses": [
+            {
+                "at": "2030-01-01T10:00:00Z",
+                "method": "POST",
+                "path": "/v1/permit/{id}/edit",
+                "status": 200,
+                "request": {"license_plate": "<str:6>", "password": "<str:6>"},
+                "response": {
+                    "paid_hours": [{"start": "09:00", "end": 1800}],
+                    "license_plate": "<str:6>",
+                    "balance": "<int>",
+                    "active": True,
+                    "items": ["<int>", "<int>", "<int>", "<2 more>"],
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
+    provider = _diagnostics_provider(
+        [_FakeResponse(status=404), aiohttp.ClientConnectionError("host")]
+    )
+
+    with pytest.raises(NotFoundError):
+        await provider._request_json("GET", "/missing")
+    with pytest.raises(NetworkError):
+        await provider._request_json("GET", "/down")
+
+    responses = provider.diagnostics()["responses"]
+    assert [(entry["path"], entry["status"], entry["error"]) for entry in responses] == [
+        ("/missing", 404, "NotFoundError"),
+        ("/down", None, "ClientConnectionError"),
+    ]
+    assert all("response" not in entry for entry in responses)
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_keep_the_latest_responses_as_a_copy() -> None:
+    provider = _diagnostics_provider([_FakeResponse(json_data={"n": n}) for n in range(25)])
+
+    for n in range(25):
+        await provider._request_json("GET", f"/page{n}")
+    first = provider.diagnostics()
+    first["responses"].clear()
+
+    paths = [entry["path"] for entry in provider.diagnostics()["responses"]]
+    assert paths == ["/{id}"] * 20
+    assert len(provider.diagnostics()["responses"]) == 20
+
+
+def test_diagnostics_are_empty_before_any_request() -> None:
+    provider = _diagnostics_provider([])
+    assert provider.diagnostics() == {"provider_id": "dummy", "responses": []}

@@ -378,6 +378,40 @@ async def test_newest_session_with_a_schedule_at_the_machine_gives_the_paid_hour
     assert permit.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T20:00:00Z")
 
 
+async def test_diagnostics_show_the_whole_schedule_and_balance_but_not_the_account() -> None:
+    week = [*_schedule(900, 2100)[:6], []]
+    session = _RoutedSession(
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, week, zone_description="Ma-za 09:00-21:00")
+                )
+            }
+        )
+    )
+    provider = _provider(session)
+    await provider.login({"username": "meldcode-123", "password": "pin-9876"})
+
+    await provider.fetch_all()
+
+    diagnostics = provider.diagnostics()
+    text = json.dumps(diagnostics)
+    for private in ("meldcode-123", "pin-9876", "AB12CD", "1111", LOGIN_RESPONSE["token"]):
+        assert private not in text
+    responses = {entry["path"]: entry["response"] for entry in diagnostics["responses"]}
+    [item] = responses["/api/v1/ssp/parking_session/list"]["data"]
+    assert item["time_frame_data"] == week
+    assert item["zone_description"] == "Ma-za 09:00-21:00"
+    assert item["status"] == "COMPLETED"
+    assert item["vrn"] == "<str:6>"
+    assert item["machine_number"] == "<int>"
+    product = responses["/api/v1/client_product/{id}"]
+    assert product["ssp"] == {
+        "favorite_machine_number": "<int>",
+        "main_account": {"time_balance": 600},
+    }
+
+
 @pytest.mark.parametrize("field", ["startTime", "endTime"])
 @pytest.mark.parametrize(
     "value",

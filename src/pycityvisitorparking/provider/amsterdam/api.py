@@ -73,6 +73,12 @@ _PAID_HOURS_DAYS = 14
 class Provider(BaseProvider):
     """Provider for Amsterdam visitor parking (EGIS Parking Services)."""
 
+    # The paid parking schedule, its zone text, balances and session status hold
+    # no credentials or personal data; machine numbers and zone ids are left out.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset(
+        {"money_balance", "status", "time_balance", "time_frame_data", "zone_description"}
+    )
+
     def __init__(
         self,
         session: aiohttp.ClientSession,

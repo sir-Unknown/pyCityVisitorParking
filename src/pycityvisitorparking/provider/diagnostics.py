@@ -13,6 +13,7 @@ from ..util import format_utc_timestamp
 
 MAX_ENTRIES = 20
 MAX_LIST_ITEMS = 3
+MAX_SAFE_LIST_ITEMS = 31
 MAX_DEPTH = 12
 MAX_TEXT_CHARS = 200
 
@@ -25,7 +26,8 @@ def sanitize(value: Any, safe_keys: frozenset[str], *, keep: bool = False, depth
 
     A scalar keeps its value only when it lies below a mapping key in
     ``safe_keys``. ``None`` and booleans are kept everywhere. Lists keep their
-    first ``MAX_LIST_ITEMS`` items, followed by a count of the omitted ones.
+    first ``MAX_LIST_ITEMS`` items, or ``MAX_SAFE_LIST_ITEMS`` below a safe
+    key so a whole schedule stays readable, followed by a count of the omitted ones.
     """
     if depth > MAX_DEPTH:
         return "<nested>"
@@ -35,11 +37,10 @@ def sanitize(value: Any, safe_keys: frozenset[str], *, keep: bool = False, depth
             for key, item in value.items()
         }
     if isinstance(value, list | tuple):
-        items = [
-            sanitize(item, safe_keys, keep=keep, depth=depth + 1) for item in value[:MAX_LIST_ITEMS]
-        ]
-        if len(value) > MAX_LIST_ITEMS:
-            items.append(f"<{len(value) - MAX_LIST_ITEMS} more>")
+        limit = MAX_SAFE_LIST_ITEMS if keep else MAX_LIST_ITEMS
+        items = [sanitize(item, safe_keys, keep=keep, depth=depth + 1) for item in value[:limit]]
+        if len(value) > limit:
+            items.append(f"<{len(value) - limit} more>")
         return items
     if value is None or isinstance(value, bool):
         return value

@@ -61,10 +61,11 @@ provider exposes the machine as a reservation target with
   `can_select_zone` raises `ValidationError`; nothing is started.
 - `Reservation.reservation_target_id` is the session's `machine_number` when the
   session list reports it.
-- Every target carries its own `paid_hours`, from a cost calculation with that
-  machine number. The default target's are `Permit.paid_hours`; `fetch_all()`
-  reuses one cost calculation for both. Other machines are calculated at most
-  once per day; a machine whose calculation fails is left out of the list.
+- Every target carries its own `paid_hours`, from the newest session at that
+  machine (see `Permit.paid_hours` below). The default target's are
+  `Permit.paid_hours`; `fetch_all()` reads the session list once for the
+  permit, reservations and targets. A machine without any session in the
+  session list has empty `paid_hours`.
 - `get_reservation_target(machine_number)` validates any machine of the permit's
   zones through `get_by_machine_number` and returns it with its paid hours.
 
@@ -88,25 +89,29 @@ provider exposes the machine as a reservation target with
   whole minutes as `MINUTE`), then `money_balance` (cents, reported in euros as
   `EURO`). A permit can have both: hours plus money for the reduced parking
   fee. Each balance that is present is reported, `0` included.
-- `Permit.paid_hours` comes from the `time_frame_data` of one
-  `parking_session/cost_calculator` call for a one-hour period from now (or
-  from the permit's `validity.started_at` when that is later); like the
-  portal, it never calculates a period in the past. `time_frame_data` is a
-  weekly schedule (index 0 is Monday, an empty day is free) and is repeated
-  over today and the next 14 days. Whether public holidays deviate from this
-  schedule is unknown. If the calculation fails, `paid_hours` is empty and the
+- `Permit.paid_hours` comes from `time_frame_data` in the session list. The
+  portal shows this field as a session's time window ("Tijdsvenster"): the
+  paid parking hours of the session's zone. It is a weekly schedule (index 0
+  is Monday, an empty day is free) and is repeated over today and the next 14
+  days. The newest session at the default machine with a schedule is used
+  (for permits without `can_select_zone`, the newest session with one), so
+  `paid_hours` stays empty until the permit has a session there, and follows a
+  changed schedule only once a newer session carries it. The cost calculator
+  returns no schedule. Whether public holidays deviate from this schedule is
+  unknown. If the session list cannot be read, `paid_hours` is empty and the
   reason is logged at debug level.
 - Weekly clock values accept integers and ASCII digit strings in `HHmm` form,
   with or without leading zeros (`900`, `"900"`, and `"0900"` all mean 09:00).
   Midnight is `0` or `"0000"`. Booleans, floats, invalid clock times, and
   unsupported formats are rejected; valid blocks in the same schedule are kept.
-- Debug logging distinguishes a missing `time_frame_data` field from a null,
-  unexpected, or empty schedule. A weekly summary reports day shapes, accepted
-  and rejected block counts, and rejected field types/reasons, never response
-  values or arbitrary response keys. To investigate missing hours, enable
-  `pycityvisitorparking` debug logging and refresh the permit; no reservation
-  needs to be created. An empty `paid_hours` list can indicate missing data,
-  not just free parking; do not use it alone to automatically end reservations.
+- Debug logging reports how many sessions were read, how many are at the
+  machine and how many of those carry a schedule. A weekly summary reports day
+  shapes, accepted and rejected block counts, and rejected field types/reasons,
+  never machine numbers, response values or arbitrary response keys. To
+  investigate missing hours, enable `pycityvisitorparking` debug logging and
+  refresh the permit; no reservation needs to be created. An empty
+  `paid_hours` list can indicate missing data, not just free parking; do not
+  use it alone to automatically end reservations.
 - `start_reservation` sends the parking machine fields described in
   [Parking machine](#parking-machine). Like the portal, a start before the
   permit's `validity.started_at` is moved to that moment.
@@ -130,14 +135,15 @@ Mapping table (based on `amsterdam.json` sample):
   - `config.can_select_zone` -> whether a parking machine is sent.
   - `ssp.favorite_machine_number` -> default `machine_number` for `start_reservation`.
   - `validity.started_at` -> earliest reservation start.
-- `parking_session cost_calculator` (`/api/v1/ssp/parking_session/cost_calculator`)
-  - `time_frame_data[weekday][].startTime`/`endTime` (`HHmm`, Europe/Amsterdam) -> `Permit.paid_hours`.
 - `parking_session list` (`/api/v1/ssp/parking_session/list`)
   - `parking_session_id` -> `Reservation.id`.
   - `vrn` -> `Reservation.license_plate`.
   - `started_at`/`ended_at` -> `Reservation.start_time`/`Reservation.end_time`.
   - `status` (ACTIVE/FUTURE kept) and `can_edit` -> whether a session is listed and changeable.
   - `permit_name`/`zone_description` -> `Reservation.name` fallback.
+  - `machine_number` -> `Reservation.reservation_target_id`.
+  - `time_frame_data[weekday][].startTime`/`endTime` (`HHmm`, Europe/Amsterdam) of the newest
+    session at a machine -> `Permit.paid_hours` and `ReservationTarget.paid_hours`.
 - `favorite_vrn list` (`/api/v1/ssp/favorite_vrn/list`)
   - `id` -> `Favorite.id`.
   - `vrn` -> `Favorite.license_plate`.

@@ -110,9 +110,7 @@ def _routes(**overrides: list[_FakeResponse]) -> dict[tuple[str, str], list[_Fak
         ("POST", "/api/ssp/login_check"): [_FakeResponse(LOGIN_RESPONSE)],
         ("GET", "/api/v1/client_product/42"): [_FakeResponse(CLIENT_PRODUCT)],
         ("POST", "/api/v1/ssp/parking_session/start"): [_FakeResponse(STARTED_SESSION)],
-        ("POST", "/api/v1/ssp/parking_session/cost_calculator"): [
-            _FakeResponse({"time_frame_data": []})
-        ],
+        ("POST", "/get_by_machine_number"): [_FakeResponse({"zone": {"zone_id": 77}})],
         ("GET", "/api/v1/ssp/parking_session/list"): [
             _FakeResponse({"data": [{**STARTED_SESSION, "status": "ACTIVE", "can_edit": True}]})
         ],
@@ -123,6 +121,23 @@ def _routes(**overrides: list[_FakeResponse]) -> dict[tuple[str, str], list[_Fak
         method, suffix = key.split("|")
         routes[(method, suffix)] = value
     return routes
+
+
+def _schedule(start: object, end: object) -> list[list[dict[str, object]]]:
+    return [[{"startTime": start, "endTime": end}] for _ in range(7)]
+
+
+def _past_session(machine: int | None, time_frame_data: object, **extra: Any) -> dict[str, Any]:
+    """Return an ended session at ``machine`` carrying a weekly paid parking schedule."""
+    session = {**STARTED_SESSION, "parking_session_id": 8, "status": "COMPLETED", **extra}
+    session["time_frame_data"] = time_frame_data
+    if machine is not None:
+        session["machine_number"] = machine
+    return session
+
+
+def _sessions(*items: dict[str, Any]) -> list[_FakeResponse]:
+    return [_FakeResponse({"data": list(items)})]
 
 
 def _times() -> tuple[datetime, datetime]:
@@ -142,23 +157,34 @@ async def test_start_reservation_uses_favorite_machine_by_default() -> None:
     assert "is_new_favorite_machine_number" not in payload
 
 
-async def test_permit_without_zone_selection_sends_no_machine() -> None:
+async def test_permit_without_zone_selection_sends_no_machine_and_uses_any_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     product = {"client_product_id": 42, "config": {"can_select_zone": False}, "ssp": {}}
-    session = _RoutedSession(_routes(**{"GET|/api/v1/client_product/42": [_FakeResponse(product)]}))
+    session = _RoutedSession(
+        _routes(
+            **{
+                "GET|/api/v1/client_product/42": [_FakeResponse(product)],
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(None, _schedule(900, 1900))
+                ),
+            }
+        )
+    )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
 
-    await provider.get_permit()
+    permit = await provider.get_permit()
     await provider.start_reservation("ab-12-cd", *_times())
 
+    assert permit.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z")
     start_payload = session.calls_to("/parking_session/start")[0]["kwargs"]["json"]
-    cost_payload = session.calls_to("/parking_session/cost_calculator")[0]["kwargs"]["json"]
-    for payload in (start_payload, cost_payload):
-        assert "machine_number" not in payload
-        assert "zone_id" not in payload
+    assert "machine_number" not in start_payload
+    assert "zone_id" not in start_payload
 
 
-async def test_get_permit_reports_minutes_and_uses_one_cost_calculation() -> None:
+async def test_get_permit_reports_minutes() -> None:
     session = _RoutedSession(_routes())
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
@@ -166,7 +192,26 @@ async def test_get_permit_reports_minutes_and_uses_one_cost_calculation() -> Non
     permit = await provider.get_permit()
 
     assert permit.balances == [Balance(10, BALANCE_UNIT_MINUTE)]
-    assert len(session.calls_to("/parking_session/cost_calculator")) == 1
+    assert permit.paid_hours == []
+
+
+async def test_get_permit_without_session_list_keeps_the_balance() -> None:
+    session = _RoutedSession(
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": [
+                    _FakeResponse({"message": "Something went wrong."}, status=400)
+                ]
+            }
+        )
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+
+    permit = await provider.get_permit()
+
+    assert permit.balances == [Balance(10, BALANCE_UNIT_MINUTE)]
+    assert permit.paid_hours == []
 
 
 async def test_start_before_permit_validity_moves_to_validity_start() -> None:
@@ -270,7 +315,6 @@ async def test_default_machine_is_the_only_listed_target() -> None:
     assert provider.info.reservation_target_selection == "free_input"
 
 
-@pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize(
     ("start", "end", "expected_start", "expected_end"),
     [
@@ -289,26 +333,49 @@ async def test_fetch_all_gives_the_default_target_the_permit_paid_hours(
     end: object,
     expected_start: str,
     expected_end: str,
-    nested: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    weekly = {"time_frame_data": [[{"startTime": start, "endTime": end}] for _ in range(7)]}
-    if nested:
-        weekly = {"parking_session_balance": weekly}
     session = _RoutedSession(
-        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(weekly)]})
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, _schedule(start, end))
+                )
+            }
+        )
     )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
     monkeypatch.setattr(provider, "_now", lambda: _times()[0])
 
-    permit, _reservations, _favorites, targets = await provider.fetch_all()
+    permit, reservations, _favorites, targets = await provider.fetch_all()
 
     assert len(permit.paid_hours) == 15
     assert permit.paid_hours[0] == PaidHoursBlock(expected_start, expected_end)
+    assert reservations == []
     assert [target.id for target in targets] == ["1111"]
     assert targets[0].paid_hours == permit.paid_hours
-    assert len(session.calls_to("/parking_session/cost_calculator")) == 1
+    assert len(session.calls_to("/parking_session/list")) == 1
+
+
+async def test_newest_session_with_a_schedule_at_the_machine_gives_the_paid_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Newest first, as requested from the portal.
+    items = (
+        _past_session(2222, _schedule(900, 1200), parking_session_id=40),
+        _past_session(1111, [], parking_session_id=30),
+        _past_session(1111, _schedule(900, 2100), parking_session_id=20),
+        _past_session(1111, _schedule(900, 0), parking_session_id=10),
+    )
+    session = _RoutedSession(_routes(**{"GET|/api/v1/ssp/parking_session/list": _sessions(*items)}))
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    permit = await provider.get_permit()
+
+    assert permit.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T20:00:00Z")
 
 
 @pytest.mark.parametrize("field", ["startTime", "endTime"])
@@ -335,9 +402,14 @@ async def test_fetch_all_gives_the_default_target_the_permit_paid_hours(
 )
 async def test_invalid_clock_values_do_not_create_paid_hours(field: str, value: object) -> None:
     block = {"startTime": 900, "endTime": 1900, field: value}
-    weekly = {"time_frame_data": [[block] for _ in range(7)]}
     session = _RoutedSession(
-        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(weekly)]})
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, [[block] for _ in range(7)])
+                )
+            }
+        )
     )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
@@ -347,45 +419,31 @@ async def test_invalid_clock_values_do_not_create_paid_hours(field: str, value: 
     assert permit.paid_hours == []
 
 
+_PRIVATE = {"private-response-key": "secret-value"}
+
+
 @pytest.mark.parametrize(
-    ("response", "diagnostic"),
+    ("items", "diagnostic"),
     [
+        ((), "sessions=0 at_machine=0 with_schedule=0"),
         (
-            {"private-response-key": "secret-value"},
-            "source=missing type=NoneType",
+            (_past_session(2222, _schedule(900, 1900), **_PRIVATE),),
+            "sessions=1 at_machine=0 with_schedule=0",
         ),
+        ((_past_session(1111, None, **_PRIVATE),), "sessions=1 at_machine=1 with_schedule=0"),
+        ((_past_session(1111, _PRIVATE),), "sessions=1 at_machine=1 with_schedule=0"),
+        ((_past_session(1111, []),), "sessions=1 at_machine=1 with_schedule=0"),
         (
-            {"time_frame_data": None},
-            "source=response type=NoneType",
-        ),
-        (
-            {"time_frame_data": {"private-response-key": "secret-value"}},
-            "unexpected type: dict",
-        ),
-        (
-            {"time_frame_data": []},
-            "days=[] blocks=0 accepted=0 rejected=0",
-        ),
-        (
-            {"parking_session_balance": {"time_frame_data": []}},
-            "source=parking_session_balance type=list",
-        ),
-        (
-            {"time_frame_data": [[] for _ in range(7)]},
+            (_past_session(1111, [[] for _ in range(7)]),),
             "days=[0, 0, 0, 0, 0, 0, 0] blocks=0 accepted=0 rejected=0",
         ),
-        (
-            {"time_frame_data": [{"private-response-key": "secret-value"}]},
-            "day:dict:expected_list",
-        ),
+        ((_past_session(1111, [_PRIVATE]),), "day:dict:expected_list"),
     ],
 )
 async def test_missing_or_empty_paid_hours_have_private_diagnostics(
-    response: object, diagnostic: str, caplog: pytest.LogCaptureFixture
+    items: tuple[dict[str, Any], ...], diagnostic: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    session = _RoutedSession(
-        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(response)]})
-    )
+    session = _RoutedSession(_routes(**{"GET|/api/v1/ssp/parking_session/list": _sessions(*items)}))
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
 
@@ -401,23 +459,27 @@ async def test_missing_or_empty_paid_hours_have_private_diagnostics(
 async def test_partially_readable_schedule_keeps_valid_hours_without_logging_private_values(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    response = {
-        "time_frame_data": [
-            [
-                {"startTime": 900, "endTime": 1900},
-                {
-                    "startTime": "private-clock-value",
-                    "endTime": True,
-                    "private-response-key": "secret-value",
-                },
-                {"startTime": 900},
-                "private-block-value",
-            ]
-            for _ in range(7)
+    time_frame_data = [
+        [
+            {"startTime": 900, "endTime": 1900},
+            {
+                "startTime": "private-clock-value",
+                "endTime": True,
+                "private-response-key": "secret-value",
+            },
+            {"startTime": 900},
+            "private-block-value",
         ]
-    }
+        for _ in range(7)
+    ]
     session = _RoutedSession(
-        _routes(**{"POST|/api/v1/ssp/parking_session/cost_calculator": [_FakeResponse(response)]})
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, time_frame_data)
+                )
+            }
+        )
     )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
@@ -452,29 +514,47 @@ async def test_partially_readable_schedule_keeps_valid_hours_without_logging_pri
         assert private not in caplog.text
 
 
-def _weekly(start: str, end: str) -> _FakeResponse:
-    return _FakeResponse({"time_frame_data": [[{"startTime": start, "endTime": end}]] * 7})
-
-
-async def test_another_machine_target_has_its_own_paid_hours() -> None:
+async def test_another_machine_target_has_its_own_paid_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     session = _RoutedSession(
         _routes(
             **{
-                "POST|/get_by_machine_number": [_FakeResponse({"zone": {"zone_id": 77}})],
-                "POST|/api/v1/ssp/parking_session/cost_calculator": [_weekly("0900", "2100")],
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, _schedule(900, 0)),
+                    _past_session(2222, _schedule(900, 2100)),
+                )
+            }
+        )
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    target = await provider.get_reservation_target(" 2222 ")
+
+    assert target.id == "2222"
+    assert len(target.paid_hours) == 15
+    assert target.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T20:00:00Z")
+    assert session.calls_to("/get_by_machine_number")[0]["kwargs"]["json"]["machine_number"] == 2222
+
+
+async def test_machine_without_sessions_is_a_target_without_paid_hours() -> None:
+    session = _RoutedSession(
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, _schedule(900, 0))
+                )
             }
         )
     )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
 
-    target = await provider.get_reservation_target(" 2222 ")
+    target = await provider.get_reservation_target("3333")
 
-    assert target.id == "2222"
-    assert len(target.paid_hours) == 15
-    assert session.calls_to("/get_by_machine_number")[0]["kwargs"]["json"]["machine_number"] == 2222
-    cost_payload = session.calls_to("/parking_session/cost_calculator")[0]["kwargs"]["json"]
-    assert cost_payload["machine_number"] == 2222
+    assert target == ReservationTarget(id="3333", name="3333", paid_hours=[])
 
 
 async def test_unknown_machine_cannot_be_resolved_as_target() -> None:
@@ -492,40 +572,41 @@ async def test_unknown_machine_cannot_be_resolved_as_target() -> None:
 
     with pytest.raises(ValidationError):
         await provider.get_reservation_target("9999")
-    assert session.calls_to("/parking_session/cost_calculator") == []
+    assert session.calls_to("/parking_session/list") == []
 
 
-async def test_machines_of_open_sessions_are_listed_with_their_paid_hours() -> None:
-    at_other_machine = {**STARTED_SESSION, "status": "ACTIVE", "machine_number": 2222}
+async def test_machines_of_open_sessions_are_listed_with_their_paid_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    at_other_machine = {
+        **STARTED_SESSION,
+        "status": "ACTIVE",
+        "machine_number": 2222,
+        "time_frame_data": _schedule(900, 2100),
+    }
     session = _RoutedSession(
         _routes(
             **{
-                "GET|/api/v1/ssp/parking_session/list": [
-                    _FakeResponse({"data": [at_other_machine]})
-                ],
-                # Default machine first, then machine 2222; later calls reuse the last.
-                "POST|/api/v1/ssp/parking_session/cost_calculator": [
-                    _weekly("0900", "0000"),
-                    _weekly("0900", "2100"),
-                ],
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    at_other_machine, _past_session(1111, _schedule(900, 0))
+                )
             }
         )
     )
     provider = _provider(session)
     await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
 
-    permit, _reservations, _favorites, targets = await provider.fetch_all()
-    await provider.fetch_all()
+    permit, reservations, _favorites, targets = await provider.fetch_all()
 
+    assert [reservation.id for reservation in reservations] == ["9"]
     assert [target.id for target in targets] == ["1111", "2222"]
     assert targets[0].paid_hours == permit.paid_hours
-    assert targets[1].paid_hours != permit.paid_hours
-    machines = [
-        call["kwargs"]["json"]["machine_number"]
-        for call in session.calls_to("/parking_session/cost_calculator")
-    ]
-    # Machine 2222 is fetched once per day; the default machine on every refresh.
-    assert machines == [1111, 2222, 1111]
+    assert permit.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T23:00:00Z")
+    assert targets[1].paid_hours[0] == PaidHoursBlock(
+        "2030-01-01T08:00:00Z", "2030-01-01T20:00:00Z"
+    )
+    assert len(session.calls_to("/parking_session/list")) == 1
 
 
 async def test_permit_without_zone_selection_has_no_targets_and_rejects_one() -> None:
@@ -554,7 +635,6 @@ async def test_other_machine_target_resolves_zone_and_keeps_the_default() -> Non
     await provider.login({"username": "u", "password": "p"})
 
     await _start_at(provider, " 2222 ")
-    await provider.get_permit()
 
     zone_lookup = session.calls_to("/get_by_machine_number")[0]["kwargs"]["json"]
     assert zone_lookup == {"client_product_id": 42, "machine_number": 2222}
@@ -562,8 +642,6 @@ async def test_other_machine_target_resolves_zone_and_keeps_the_default() -> Non
     assert start_payload["machine_number"] == 2222
     assert start_payload["zone_id"] == 77
     assert start_payload["is_new_favorite_machine_number"] is False
-    cost_payload = session.calls_to("/parking_session/cost_calculator")[0]["kwargs"]["json"]
-    assert cost_payload["machine_number"] == 1111
 
 
 async def test_default_machine_as_target_needs_no_zone_lookup() -> None:

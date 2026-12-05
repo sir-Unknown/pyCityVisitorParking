@@ -43,7 +43,6 @@ from .const import (
     FAVORITE_LIST_ENDPOINT,
     LOGIN_ENDPOINT,
     PAID_PARKING_ZONE_BY_MACHINE_ENDPOINT,
-    PARKING_SESSION_COST_CALCULATOR_ENDPOINT,
     PARKING_SESSION_EDIT_ENDPOINT,
     PARKING_SESSION_LIST_ENDPOINT,
     PARKING_SESSION_START_ENDPOINT,
@@ -67,6 +66,8 @@ _INVALID_MACHINE_MESSAGES = frozenset(
 )
 # NPR (the national parking register) being down is a temporary outage, not a rejection.
 _SERVICE_UNAVAILABLE_MESSAGES = frozenset({"npr is unavailable."})
+# Paid hours cover today and this many following days.
+_PAID_HOURS_DAYS = 14
 
 
 class Provider(BaseProvider):
@@ -105,8 +106,6 @@ class Provider(BaseProvider):
         self._can_select_zone = False
         self._parking_context_loaded = False
         self._validity_start: datetime | None = None
-        # Paid hours of other parking machines per machine, with the local date fetched.
-        self._machine_paid_hours: dict[int, tuple[date, list[PaidHoursBlock]]] = {}
 
     async def login(self, credentials: Mapping[str, str] | None = None, **kwargs: str) -> None:
         """Authenticate against the provider."""
@@ -148,7 +147,6 @@ class Provider(BaseProvider):
         self._can_select_zone = False
         self._parking_context_loaded = False
         self._validity_start = None
-        self._machine_paid_hours = {}
         self._logged_in = True
         if client_product_id is None:
             client_product_id = await self._fetch_client_product_id()
@@ -158,20 +156,15 @@ class Provider(BaseProvider):
     async def get_permit(self) -> Permit:
         """Return the active permit for the account."""
         self._plogger.operation_started("get_permit")
-        client_product_id = self._require_client_product_id()
-        data = await self._request_json(
-            "GET",
-            CLIENT_PRODUCT_ENDPOINT.format(client_product_id=client_product_id),
-            allow_reauth=True,
-            auth_required=True,
-        )
-        self._cache_parking_context(data)
-        paid_hours = await self._paid_hours()
-        permit = self._map_permit(
-            data,
-            client_product_id=client_product_id,
-            paid_hours=paid_hours,
-        )
+        data = await self._fetch_client_product()
+        try:
+            items = await self._fetch_session_items()
+        except ProviderError as exc:
+            self._plogger.debug(
+                "could not fetch paid hours: %s: %s", type(exc).__name__, exc.detail
+            )
+            items = []
+        permit = self._permit_from(data, items)
         self._plogger.operation_completed("get_permit")
         return permit
 
@@ -192,8 +185,7 @@ class Provider(BaseProvider):
         await self._ensure_parking_context()
         if not self._can_select_zone or self._machine_number is None:
             return []
-        reservations = self._map_reservations(await self._fetch_session_items())
-        return await self._targets(await self._paid_hours(), reservations)
+        return self._targets(await self._fetch_session_items())
 
     async def get_reservation_target(self, reservation_target_id: str) -> ReservationTarget:
         """Return a parking machine of the permit's zones as target, with its paid hours."""
@@ -204,77 +196,64 @@ class Provider(BaseProvider):
         await self._ensure_parking_context()
         if not self._can_select_zone:
             raise ValidationError("reservation_target_id is not supported for this permit.")
-        if machine == self._machine_number:
-            return self._target(machine, await self._paid_hours())
-        await self._resolve_machine_zone(machine)
-        return self._target(machine, await self._machine_paid_hours_for(machine))
+        if machine != self._machine_number:
+            await self._resolve_machine_zone(machine)
+        return self._target(str(machine), await self._fetch_session_items())
 
     async def fetch_all(
         self,
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
-        """Return all data, reusing the permit's paid hours for the default target."""
-        permit, reservations, favorites = await asyncio.gather(
-            self.get_permit(),
-            self.list_reservations(),
+        """Return all data from one read of the session list."""
+        data, items, favorites = await asyncio.gather(
+            self._fetch_client_product(),
+            self._fetch_session_items(),
             self.list_favorites(),
         )
-        targets = await self._targets(permit.paid_hours, reservations)
-        return permit, reservations, favorites, targets
+        permit = self._permit_from(data, items)
+        return permit, self._map_reservations(items), favorites, self._targets(items)
 
-    async def _targets(
-        self, default_paid_hours: list[PaidHoursBlock], reservations: list[Reservation]
-    ) -> list[ReservationTarget]:
-        """Return the default machine (with the permit's windows), then open-session machines.
+    async def _fetch_client_product(self) -> Any:
+        return await self._request_json(
+            "GET",
+            CLIENT_PRODUCT_ENDPOINT.format(client_product_id=self._require_client_product_id()),
+            allow_reauth=True,
+            auth_required=True,
+        )
 
-        A machine whose paid hours cannot be fetched is left out, so reservations
-        there fall back to the default machine's windows.
-        """
+    def _permit_from(self, data: Any, items: list[dict[str, Any]]) -> Permit:
+        """Map the client product; the paid hours are those of the default machine."""
+        self._cache_parking_context(data)
+        if not self._can_select_zone:
+            paid_hours = self._session_paid_hours(items, None)
+        elif self._machine_number is None:
+            self._plogger.debug("no paid hours: permit has no default parking machine")
+            paid_hours = []
+        else:
+            paid_hours = self._session_paid_hours(items, str(self._machine_number))
+        return self._map_permit(
+            data,
+            client_product_id=self._require_client_product_id(),
+            paid_hours=paid_hours,
+        )
+
+    def _targets(self, items: list[dict[str, Any]]) -> list[ReservationTarget]:
+        """Return the default machine, then the other machines of open sessions."""
         if not self._can_select_zone or self._machine_number is None:
             return []
-        targets = [self._target(self._machine_number, default_paid_hours)]
         default_id = str(self._machine_number)
         others = {
-            int(reservation.reservation_target_id)
-            for reservation in reservations
+            reservation.reservation_target_id
+            for reservation in self._map_reservations(items)
             if reservation.reservation_target_id
             and reservation.reservation_target_id != default_id
             and reservation.reservation_target_id.isdigit()
         }
-        for machine in sorted(others):
-            try:
-                paid_hours = await self._machine_paid_hours_for(machine)
-            except ProviderError as exc:
-                self._plogger.debug(
-                    "could not fetch paid hours of another parking machine: %s: %s",
-                    type(exc).__name__,
-                    exc.detail,
-                )
-                continue
-            targets.append(self._target(machine, paid_hours))
-        return targets
+        return [self._target(machine, items) for machine in [default_id, *sorted(others, key=int)]]
 
-    def _target(self, machine: int | str, paid_hours: list[PaidHoursBlock]) -> ReservationTarget:
-        return ReservationTarget(id=str(machine), name=str(machine), paid_hours=list(paid_hours))
-
-    async def _paid_hours(self) -> list[PaidHoursBlock]:
-        """Return the paid hours of the default machine; empty when they cannot be fetched."""
-        try:
-            return await self._build_paid_zone_validity(days=14)
-        except ProviderError as exc:
-            self._plogger.debug(
-                "could not fetch paid hours: %s: %s", type(exc).__name__, exc.detail
-            )
-            return []
-
-    async def _machine_paid_hours_for(self, machine: int) -> list[PaidHoursBlock]:
-        """Return the paid hours of another machine, fetched at most once per local day."""
-        today = self._now().astimezone(_LOCAL_TZ).date()
-        cached = self._machine_paid_hours.get(machine)
-        if cached is not None and cached[0] == today:
-            return cached[1]
-        paid_hours = await self._build_paid_zone_validity(days=14, machine_number=machine)
-        self._machine_paid_hours[machine] = (today, paid_hours)
-        return paid_hours
+    def _target(self, machine: str, items: list[dict[str, Any]]) -> ReservationTarget:
+        return ReservationTarget(
+            id=machine, name=machine, paid_hours=self._session_paid_hours(items, machine)
+        )
 
     async def start_reservation(
         self,
@@ -620,34 +599,49 @@ class Provider(BaseProvider):
             balances=self._extract_balances(data),
         )
 
-    async def _build_paid_zone_validity(
-        self, *, days: int, machine_number: int | None = None
+    def _session_paid_hours(
+        self, items: list[dict[str, Any]], machine: str | None
     ) -> list[PaidHoursBlock]:
-        """Return paid parking windows for today through the next given days.
+        """Return paid parking windows for today and the next days from the session list.
 
-        ``time_frame_data`` is a weekly schedule (index 0 is Monday), so one
-        cost calculation covers every day of the range. Without ``machine_number``
-        the default machine is used.
+        Each parking session carries ``time_frame_data``, the weekly paid
+        parking schedule (index 0 is Monday) of its zone, which the portal shows
+        as the session's time window. The newest session at ``machine`` (any
+        session when ``None``) with a schedule is used; ``items`` is newest
+        first. Without such a session the paid hours are unknown and empty.
         """
-        if days < 0:
-            raise ValidationError("Days must be zero or positive.")
-        today = self._now().astimezone(_LOCAL_TZ).date()
-        time_frame_data = await self._fetch_time_frame_data(machine_number)
-        if not isinstance(time_frame_data, list):
-            self._plogger.debug(
-                "weekly paid parking schedule has unexpected type: %s",
-                type(time_frame_data).__name__,
-            )
+        matching = [
+            item for item in items if machine is None or self._session_machine(item) == machine
+        ]
+        schedules = [
+            item["time_frame_data"]
+            for item in matching
+            if isinstance(item.get("time_frame_data"), list) and item["time_frame_data"]
+        ]
+        # Only counts are logged, never machine numbers or response values.
+        self._plogger.debug(
+            "paid parking schedule from sessions: sessions=%d at_machine=%d with_schedule=%d",
+            len(items),
+            len(matching),
+            len(schedules),
+        )
+        if not schedules:
             return []
+        time_frame_data = schedules[0]
         self._plogger.debug(
             "weekly paid parking schedule: %s",
             self._describe_time_frame_data(time_frame_data),
         )
+        today = self._now().astimezone(_LOCAL_TZ).date()
         entries: list[tuple[PaidHoursBlock, bool]] = []
-        for offset in range(days + 1):
+        for offset in range(_PAID_HOURS_DAYS + 1):
             target_date = today + timedelta(days=offset)
             entries.extend(self._map_time_frame_data_for_date(time_frame_data, target_date))
         return self._filter_paid_hours(entries)
+
+    def _session_machine(self, item: dict[str, Any]) -> str | None:
+        machine = self._coerce_optional_id(item.get("machine_number"))
+        return str(machine) if machine is not None else None
 
     def _describe_time_frame_data(self, raw: list[Any]) -> str:
         """Describe schedule structure and parsing results without logging response values."""
@@ -678,55 +672,6 @@ class Provider(BaseProvider):
             f"days={days} blocks={blocks} accepted={accepted} "
             f"rejected={blocks - accepted} reasons={reasons}"
         )
-
-    async def _fetch_time_frame_data(self, machine_number: int | None) -> Any:
-        """Return the weekly paid parking schedule from a cost calculation.
-
-        ``time_frame_data`` is a weekly schedule, so the calculated period only
-        has to be one the portal accepts: a session that starts now (or at the
-        permit's validity start) and lasts an hour, never one in the past.
-        """
-        await self._ensure_parking_context()
-        start = self._now()
-        if self._validity_start is not None and start < self._validity_start:
-            start = self._validity_start
-        payload: dict[str, Any] = {
-            "client_product_id": self._coerce_client_product_id(self._require_client_product_id()),
-            "started_at": self._format_rfc1123(start),
-            "ended_at": self._format_rfc1123(start + timedelta(hours=1)),
-        }
-        # The portal sends only the machine number to the cost calculator.
-        if machine_number is not None:
-            payload["machine_number"] = machine_number
-        elif self._can_select_zone:
-            if self._machine_number is None:
-                raise ProviderError("Permit has no default parking machine.")
-            payload["machine_number"] = self._machine_number
-        data = await self._request_json(
-            "POST",
-            PARKING_SESSION_COST_CALCULATOR_ENDPOINT,
-            json=payload,
-            allow_reauth=True,
-            auth_required=True,
-        )
-        source = "missing"
-        time_frame_data = None
-        if isinstance(data, dict):
-            if "time_frame_data" in data:
-                source = "response"
-                time_frame_data = data["time_frame_data"]
-            else:
-                nested = data.get("parking_session_balance")
-                if isinstance(nested, dict) and "time_frame_data" in nested:
-                    source = "parking_session_balance"
-                    time_frame_data = nested["time_frame_data"]
-        # Only fixed source labels and types are logged, never response keys or values.
-        self._plogger.debug(
-            "cost calculation time_frame_data: source=%s type=%s",
-            source,
-            type(time_frame_data).__name__,
-        )
-        return time_frame_data
 
     def _map_time_frame_data_for_date(
         self,

@@ -22,4 +22,5 @@
 - Calculate `paid_hours` for a one-hour period from now instead of today from midnight; the portal never calculates a period in the past. Log why the paid hours could not be fetched at debug level.
 - Use `client_product_id` as `Permit.id` instead of the login `username`, which is the meldcode and therefore a credential.
 - Accept weekly clock values as integers or ASCII digit strings without leading zeros, matching the portal; retain strict hour/minute validation and reject booleans and floats.
-- Report the source/type of `time_frame_data` and weekly accepted/rejected block counts with field types and rejection reasons at debug level, without logging response values or arbitrary response keys.
+- Report how many sessions carry a schedule and weekly accepted/rejected block counts with field types and rejection reasons at debug level, without logging machine numbers, response values or arbitrary response keys.
+- Read `paid_hours` from the `time_frame_data` of the newest session at the parking machine in the session list, where the portal shows it as the session's time window. The cost calculator returns no schedule, so `paid_hours` were always empty. A machine without sessions has no `paid_hours`; `fetch_all()` reads the session list once.

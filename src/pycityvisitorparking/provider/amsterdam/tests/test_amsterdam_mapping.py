@@ -249,26 +249,13 @@ def test_default_api_uri():
 
 
 @pytest.mark.asyncio
-async def test_paid_hours_repeat_the_weekly_schedule_from_one_calculation(
+async def test_paid_hours_repeat_the_weekly_schedule_of_a_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monday = date(2026, 1, 19)
     time_frame_data = [[] for _ in range(7)]
     time_frame_data[monday.weekday()] = [{"startTime": "0900", "endTime": "1900"}]
-    calls: list[object] = []
-
-    async def fake_request_json(
-        method: str,
-        path: str,
-        *,
-        json: object | None = None,
-        params: object | None = None,
-        allow_reauth: bool,
-        auth_required: bool,
-    ) -> object:
-        assert method == "POST"
-        calls.append(json)
-        return {"time_frame_data": time_frame_data}
+    items = [{**RESERVATION_SAMPLE, "machine_number": 18773, "time_frame_data": time_frame_data}]
 
     async with aiohttp.ClientSession() as session:
         provider = Provider(
@@ -282,26 +269,13 @@ async def test_paid_hours_repeat_the_weekly_schedule_from_one_calculation(
             ),
             base_url="https://example",
         )
-        provider._client_product_id = "123"
-        provider._auth_header_value = "Bearer token"
-        provider._logged_in = True
-        provider._parking_context_loaded = True
-        provider._can_select_zone = True
-        provider._machine_number = 18773
-        monkeypatch.setattr(provider, "_request_json", fake_request_json)
         now = datetime.combine(monday, time(12, 30, 15), tzinfo=amsterdam_api._LOCAL_TZ)
         monkeypatch.setattr(provider, "_now", lambda: now)
 
-        blocks = await provider._build_paid_zone_validity(days=7)
+        blocks = provider._session_paid_hours(items, "18773")
 
-    assert len(calls) == 1
-    assert isinstance(calls[0], dict)
-    assert calls[0]["machine_number"] == 18773
-    # A period in the past may be refused, so the calculation starts now.
-    assert calls[0]["started_at"] == "Mon, 19 Jan 2026 11:30:15 GMT"
-    assert calls[0]["ended_at"] == "Mon, 19 Jan 2026 12:30:15 GMT"
     expected = []
-    for day in (monday, date(2026, 1, 26)):
+    for day in (monday, date(2026, 1, 26), date(2026, 2, 2)):
         start = datetime.combine(day, time(9, 0), tzinfo=amsterdam_api._LOCAL_TZ)
         end = datetime.combine(day, time(19, 0), tzinfo=amsterdam_api._LOCAL_TZ)
         expected.append(

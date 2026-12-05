@@ -11,7 +11,6 @@ PERMIT_OVERVIEW_PRODUCT_LIST_ENDPOINT: str = "/v1/permit_overview/product_list"
 PAID_PARKING_ZONE_BY_MACHINE_ENDPOINT: str = "/v1/ssp/paid_parking_zone/get_by_machine_number"
 PARKING_SESSION_LIST_ENDPOINT: str = "/v1/ssp/parking_session/list"
 PARKING_SESSION_START_ENDPOINT: str = "/v1/ssp/parking_session/start"
-PARKING_SESSION_COST_CALCULATOR_ENDPOINT: str = "/v1/ssp/parking_session/cost_calculator"
 PARKING_SESSION_EDIT_ENDPOINT: str = "/v1/ssp/parking_session/{reservation_id}/edit"
 
 FAVORITE_LIST_ENDPOINT: str = "/v1/ssp/favorite_vrn/list"
@@ -32,7 +31,6 @@ __all__ = [
     "FAVORITE_LIST_ENDPOINT",
     "LOGIN_ENDPOINT",
     "PAID_PARKING_ZONE_BY_MACHINE_ENDPOINT",
-    "PARKING_SESSION_COST_CALCULATOR_ENDPOINT",
     "PARKING_SESSION_EDIT_ENDPOINT",
     "PARKING_SESSION_LIST_ENDPOINT",
     "PARKING_SESSION_START_ENDPOINT",

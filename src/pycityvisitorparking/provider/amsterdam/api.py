@@ -73,10 +73,19 @@ _PAID_HOURS_DAYS = 14
 class Provider(BaseProvider):
     """Provider for Amsterdam visitor parking (EGIS Parking Services)."""
 
-    # The paid parking schedule, its zone text, balances and session status hold
-    # no credentials or personal data; machine numbers and zone ids are left out.
+    # The paid parking schedule, its zone text, parking machine numbers, balances
+    # and session status hold no credentials or personal data. License plates,
+    # zone ids and session times are left out.
     _DIAGNOSTICS_SAFE_KEYS = frozenset(
-        {"money_balance", "status", "time_balance", "time_frame_data", "zone_description"}
+        {
+            "favorite_machine_number",
+            "machine_number",
+            "money_balance",
+            "status",
+            "time_balance",
+            "time_frame_data",
+            "zone_description",
+        }
     )
 
     def __init__(
@@ -617,11 +626,13 @@ class Provider(BaseProvider):
         first. Without such a session the paid hours are unknown and empty.
         """
         matching = [
-            item for item in items if machine is None or self._session_machine(item) == machine
+            (position, item)
+            for position, item in enumerate(items)
+            if machine is None or self._session_machine(item) == machine
         ]
-        schedules = [
-            item["time_frame_data"]
-            for item in matching
+        with_schedule = [
+            (position, item)
+            for position, item in matching
             if isinstance(item.get("time_frame_data"), list) and item["time_frame_data"]
         ]
         # Only counts are logged, never machine numbers or response values.
@@ -629,21 +640,38 @@ class Provider(BaseProvider):
             "paid parking schedule from sessions: sessions=%d at_machine=%d with_schedule=%d",
             len(items),
             len(matching),
-            len(schedules),
+            len(with_schedule),
         )
-        if not schedules:
+        summary: dict[str, Any] = {
+            "sessions": len(items),
+            "at_machine": len(matching),
+            "with_schedule": len(with_schedule),
+            "used_session": None,
+            "schedule": None,
+            "paid_hours_blocks": 0,
+        }
+        self._diagnostics_summary.setdefault("paid_hours", {})[machine or "any"] = summary
+        if not with_schedule:
             return []
-        time_frame_data = schedules[0]
-        self._plogger.debug(
-            "weekly paid parking schedule: %s",
-            self._describe_time_frame_data(time_frame_data),
-        )
+        position, used = with_schedule[0]
+        time_frame_data = used["time_frame_data"]
+        status = used.get("status")
+        description = self._describe_time_frame_data(time_frame_data)
+        summary["used_session"] = {
+            # 0 is the newest session in the list.
+            "position": position,
+            "status": status if isinstance(status, str) else type(status).__name__,
+        }
+        summary["schedule"] = description
+        self._plogger.debug("weekly paid parking schedule: %s", description)
         today = self._now().astimezone(_LOCAL_TZ).date()
         entries: list[tuple[PaidHoursBlock, bool]] = []
         for offset in range(_PAID_HOURS_DAYS + 1):
             target_date = today + timedelta(days=offset)
             entries.extend(self._map_time_frame_data_for_date(time_frame_data, target_date))
-        return self._filter_paid_hours(entries)
+        paid_hours = self._filter_paid_hours(entries)
+        summary["paid_hours_blocks"] = len(paid_hours)
+        return paid_hours
 
     def _session_machine(self, item: dict[str, Any]) -> str | None:
         machine = self._coerce_optional_id(item.get("machine_number"))

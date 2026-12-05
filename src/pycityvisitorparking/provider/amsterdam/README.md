@@ -113,10 +113,14 @@ provider exposes the machine as a reservation target with
   `paid_hours` list can indicate missing data, not just free parking; do not
   use it alone to automatically end reservations.
 - `diagnostics()` shows the values of `time_frame_data`, `zone_description`,
-  `time_balance`, `money_balance` and session `status`; every other value,
-  including license plates, machine numbers, zone ids and session times, only
-  by type. A diagnostics download after a permit refresh therefore shows the
-  weekly schedule the paid hours are read from.
+  `machine_number`, `favorite_machine_number`, `time_balance`, `money_balance`
+  and session `status`; every other value, including license plates, zone ids
+  and session times, only by type. Its `summary.paid_hours` holds, per parking
+  machine (`any` without zone selection), the counts from the debug log above,
+  the list position (0 is newest) and status of the session the schedule was
+  taken from, the weekly schedule summary and the number of paid-hours blocks.
+  A diagnostics download after a permit refresh therefore shows where the paid
+  hours came from, or why there are none.
 - `start_reservation` sends the parking machine fields described in
   [Parking machine](#parking-machine). Like the portal, a start before the
   permit's `validity.started_at` is moved to that moment.

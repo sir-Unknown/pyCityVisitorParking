@@ -334,6 +334,34 @@ async def test_get_permit_requests_account_endpoint() -> None:
 
 
 @pytest.mark.asyncio
+async def test_diagnostics_show_paid_hours_and_balance_but_not_the_account() -> None:
+    account = {
+        "id": 9,
+        "debit_minutes": 42,
+        "email": "user@example.com",
+        "zone_validity": [
+            {
+                "is_free": False,
+                "start_time": "2024-01-02T09:00:00+01:00",
+                "end_time": "2024-01-02T18:00:00+01:00",
+            }
+        ],
+    }
+    provider = _provider_with_session(_SequenceSession([_FakeResponse(account)]))
+
+    await provider.get_permit()
+
+    [entry] = provider.diagnostics()["responses"]
+    assert entry["path"] == "/api/account/{id}"
+    assert entry["response"] == {
+        "id": "<int>",
+        "debit_minutes": 42,
+        "email": "<str:16>",
+        "zone_validity": account["zone_validity"],
+    }
+
+
+@pytest.mark.asyncio
 async def test_start_reservation_posts_normalized_payload() -> None:
     session = _SequenceSession(
         [

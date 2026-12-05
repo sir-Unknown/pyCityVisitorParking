@@ -217,6 +217,27 @@ mask plates when logging (avoid full values in logs).
 `BaseProvider.request_context_name` returns the municipality/context label set via
 `set_request_context()` (`None` when unset).
 
+## Diagnostics
+
+`BaseProvider.diagnostics()` returns the latest 20 requests made through
+`_request_with_retries` (all `_request_json`/`_request_text` calls), for a
+diagnostics download. Each response is sanitized when it is recorded: paths lose
+their query and identifier segments, and every value is replaced by its type
+(and length for text) unless it lies below a key in the provider's
+`_DIAGNOSTICS_SAFE_KEYS`. `None` and booleans stay; lists keep three items.
+
+Declare the response fields that help debugging and hold no credentials, tokens
+or personal data, such as paid-hours schedules, zone names and balances:
+
+```python
+class Provider(BaseProvider):
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"zone_validity", "debit_minutes"})
+```
+
+A safe key exposes everything below it, so never list a key whose subtree can
+contain a license plate, name, address, token or identifier. Without safe keys,
+diagnostics still show the structure of every response.
+
 ## Documentation and changelog
 
 Each provider must include:

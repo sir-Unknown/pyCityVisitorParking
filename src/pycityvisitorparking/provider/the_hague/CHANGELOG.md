@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Breaking: the balance (`debit_minutes`) is reported in `Permit.balances` as one `MINUTE` balance instead of `remaining_balance` and `balance_unit`; the amount is unchanged.
+- `diagnostics()` shows the values of `zone_validity`, `zone` and `debit_minutes`; all other values only by type.
 
 ## 0.6.0
 

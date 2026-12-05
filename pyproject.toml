@@ -27,7 +27,7 @@ dependencies = [
 
 [dependency-groups]
 lint = ["ruff==0.17.6", "pylint==4.1.4"]
-security = ["zizmor==1.32.0"]
+security = ["zizmor==1.33.1"]
 test = [
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",

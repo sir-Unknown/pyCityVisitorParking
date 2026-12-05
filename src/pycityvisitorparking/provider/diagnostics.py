@@ -91,21 +91,31 @@ class ResponseRecorder:
         method: str,
         url: str,
         status: int | None,
+        content_type: str | None = None,
         request: Any = None,
         response: Any = None,
         error: str | None = None,
+        error_code: str | None = None,
     ) -> None:
-        """Record one response, or the error that replaced it."""
+        """Record one response, or the error that replaced it.
+
+        Only the media type of ``content_type`` is kept, without parameters.
+        """
         entry: dict[str, Any] = {
             "at": format_utc_timestamp(at),
             "method": method.upper(),
             "path": redact_path(url),
             "status": status,
         }
+        media_type = (content_type or "").split(";", 1)[0].strip().lower()
+        if media_type:
+            entry["content_type"] = media_type
         if request is not None:
             entry["request"] = sanitize(request, self._safe_keys)
         if error is not None:
             entry["error"] = error
+            if error_code is not None:
+                entry["error_code"] = error_code
         else:
             entry["response"] = sanitize(response, self._safe_keys)
         self._entries.append(entry)

@@ -239,6 +239,13 @@ A safe key exposes everything below it, so never list a key whose subtree can
 contain a license plate, name, address, token or identifier. Without safe keys,
 diagnostics still show the structure of every response.
 
+Each entry also carries the response's media type (`content_type`), and a
+failed request its error type and `error_code`. Facts the provider derives
+from responses, such as how many sessions carried a schedule, go into
+`self._diagnostics_summary`, which `diagnostics()` returns as `summary`. Put
+only counts, enums and other values without personal data there; it is not
+sanitized.
+
 ## Documentation and changelog
 
 Each provider must include:

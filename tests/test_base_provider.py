@@ -615,7 +615,13 @@ async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
         "active": True,
         "items": [1, 2, 3, 4, 5],
     }
-    provider = _diagnostics_provider([_FakeResponse(json_data=response)])
+    provider = _diagnostics_provider(
+        [
+            _FakeResponse(
+                json_data=response, headers={"Content-Type": "application/json; charset=utf-8"}
+            )
+        ]
+    )
 
     await provider._request_json(
         "post",
@@ -625,12 +631,14 @@ async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
 
     assert provider.diagnostics() == {
         "provider_id": "dummy",
+        "summary": {},
         "responses": [
             {
                 "at": "2030-01-01T10:00:00Z",
                 "method": "POST",
                 "path": "/v1/permit/{id}/edit",
                 "status": 200,
+                "content_type": "application/json",
                 "request": {"license_plate": "<str:6>", "password": "<str:6>"},
                 "response": {
                     "paid_hours": [{"start": "09:00", "end": 1800}],
@@ -647,7 +655,10 @@ async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
 @pytest.mark.asyncio
 async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
     provider = _diagnostics_provider(
-        [_FakeResponse(status=404), aiohttp.ClientConnectionError("host")]
+        [
+            _FakeResponse(status=404, headers={"Content-Type": "text/html"}),
+            aiohttp.ClientConnectionError("host"),
+        ]
     )
 
     with pytest.raises(NotFoundError):
@@ -655,12 +666,22 @@ async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
     with pytest.raises(NetworkError):
         await provider._request_json("GET", "/down")
 
-    responses = provider.diagnostics()["responses"]
-    assert [(entry["path"], entry["status"], entry["error"]) for entry in responses] == [
-        ("/missing", 404, "NotFoundError"),
-        ("/down", None, "ClientConnectionError"),
-    ]
-    assert all("response" not in entry for entry in responses)
+    missing, down = provider.diagnostics()["responses"]
+    assert {
+        key: missing[key] for key in ("path", "status", "content_type", "error", "error_code")
+    } == {
+        "path": "/missing",
+        "status": 404,
+        "content_type": "text/html",
+        "error": "NotFoundError",
+        "error_code": "not_found",
+    }
+    # A transport failure has no response, so neither content type nor library error code.
+    assert (down["path"], down["status"], down["error"]) == ("/down", None, "ClientConnectionError")
+    assert "content_type" not in down
+    assert "error_code" not in down
+    assert "response" not in missing
+    assert "response" not in down
 
 
 @pytest.mark.asyncio
@@ -679,4 +700,13 @@ async def test_diagnostics_keep_the_latest_responses_as_a_copy() -> None:
 
 def test_diagnostics_are_empty_before_any_request() -> None:
     provider = _diagnostics_provider([])
-    assert provider.diagnostics() == {"provider_id": "dummy", "responses": []}
+    assert provider.diagnostics() == {"provider_id": "dummy", "summary": {}, "responses": []}
+
+
+def test_diagnostics_summary_is_a_copy() -> None:
+    provider = _diagnostics_provider([])
+    provider._diagnostics_summary["paid_hours"] = {"sessions": 2}
+
+    provider.diagnostics()["summary"]["paid_hours"]["sessions"] = 99
+
+    assert provider.diagnostics()["summary"] == {"paid_hours": {"sessions": 2}}

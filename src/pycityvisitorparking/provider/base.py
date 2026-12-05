@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime
@@ -109,6 +110,9 @@ class BaseProvider(ABC):
         self._ha_cvp_version = "unknown"
         self._pycvp_version = PACKAGE_VERSION
         self._responses = ResponseRecorder(self._DIAGNOSTICS_SAFE_KEYS)
+        # Provider-computed facts for diagnostics(), such as counts of what a
+        # mapping found. Only counts, enums and other non-personal values belong here.
+        self._diagnostics_summary: dict[str, Any] = {}
         self._plogger = ProviderLogger(
             get_provider_logger(type(self).__module__),
             self._request_log_metadata,
@@ -241,10 +245,16 @@ class BaseProvider(ABC):
         release: pass it on unchanged and never read fields from it. Requests
         and responses keep their structure; values are kept only below fields
         the provider marks as safe, all other values are replaced by their type
-        (and length for text). Paths lose their query and identifiers. No
-        network request is made.
+        (and length for text). Paths lose their query and identifiers. Failed
+        requests carry the error type and ``error_code``. ``summary`` holds what
+        the provider derived from the responses, such as how it found the paid
+        hours. No network request is made.
         """
-        return {"provider_id": self.provider_id, "responses": self._responses.snapshot()}
+        return {
+            "provider_id": self.provider_id,
+            "summary": copy.deepcopy(self._diagnostics_summary),
+            "responses": self._responses.snapshot(),
+        }
 
     def _normalize_license_plate(self, plate: str) -> str:
         return normalize_license_plate(plate)
@@ -464,11 +474,9 @@ class BaseProvider(ABC):
                     try:
                         data = await response_handler(response, attempt, attempts)
                     except PyCityVisitorParkingError as exc:
-                        self._record_response(
-                            method, url, request_kwargs, response.status, error=exc
-                        )
+                        self._record_response(method, url, request_kwargs, response, error=exc)
                         raise
-                    self._record_response(method, url, request_kwargs, response.status, data=data)
+                    self._record_response(method, url, request_kwargs, response, data=data)
                     return data
             except self._RetryRequest:
                 if attempt >= attempts - 1:
@@ -490,7 +498,7 @@ class BaseProvider(ABC):
         method: str,
         url: str,
         request_kwargs: Mapping[str, Any],
-        status: int | None,
+        response: aiohttp.ClientResponse | None,
         *,
         data: Any = None,
         error: Exception | None = None,
@@ -499,14 +507,17 @@ class BaseProvider(ABC):
         request = request_kwargs.get("json")
         if request is None and isinstance(request_kwargs.get("data"), Mapping):
             request = request_kwargs["data"]
+        error_code = getattr(error, "error_code", None)
         self._responses.record(
             at=self._now(),
             method=method,
             url=url,
-            status=status,
+            status=response.status if response is not None else None,
+            content_type=response.headers.get("Content-Type") if response is not None else None,
             request=request,
             response=data,
             error=type(error).__name__ if error is not None else None,
+            error_code=str(error_code) if error_code is not None else None,
         )
 
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:

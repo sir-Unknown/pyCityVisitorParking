@@ -28,6 +28,7 @@ class _FakeResponse:
         json_error: Exception | None = None,
     ) -> None:
         self.status = status
+        self.headers: dict[str, str] = {"Content-Type": "application/json"}
         self._json_data = json_data
         self._json_error = json_error
 

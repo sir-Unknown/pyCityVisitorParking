@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from pycityvisitorparking.provider.diagnostics import MAX_DEPTH, redact_path, sanitize
+from pycityvisitorparking.provider.diagnostics import (
+    MAX_DEPTH,
+    MAX_LIST_ITEMS,
+    MAX_SAFE_LIST_ITEMS,
+    redact_path,
+    sanitize,
+)
 
 
 @pytest.mark.parametrize(
@@ -32,6 +38,22 @@ def test_sanitize_shortens_long_safe_text() -> None:
     result = sanitize({"note": "x" * 250}, frozenset({"note"}))
 
     assert result == {"note": "x" * 200 + "<+50>"}
+
+
+def test_sanitize_keeps_a_whole_week_below_a_safe_key_but_shortens_other_lists() -> None:
+    week = [[{"startTime": 900 + day}] for day in range(7)]
+    sessions = list(range(MAX_SAFE_LIST_ITEMS + 2))
+
+    result = sanitize(
+        {"schedule": week, "ids": sessions, "history": sessions}, frozenset({"schedule", "history"})
+    )
+
+    assert result["schedule"] == week
+    assert result["ids"] == [
+        *(["<int>"] * MAX_LIST_ITEMS),
+        f"<{len(sessions) - MAX_LIST_ITEMS} more>",
+    ]
+    assert result["history"] == [*sessions[:MAX_SAFE_LIST_ITEMS], "<2 more>"]
 
 
 def test_sanitize_masks_values_of_unknown_types_and_deep_nesting() -> None:

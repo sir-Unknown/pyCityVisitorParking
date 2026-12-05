@@ -224,7 +224,8 @@ mask plates when logging (avoid full values in logs).
 diagnostics download. Each response is sanitized when it is recorded: paths lose
 their query and identifier segments, and every value is replaced by its type
 (and length for text) unless it lies below a key in the provider's
-`_DIAGNOSTICS_SAFE_KEYS`. `None` and booleans stay; lists keep three items.
+`_DIAGNOSTICS_SAFE_KEYS`. `None` and booleans stay; lists keep three items, or
+31 below a safe key so a whole schedule stays readable.
 
 Declare the response fields that help debugging and hold no credentials, tokens
 or personal data, such as paid-hours schedules, zone names and balances:

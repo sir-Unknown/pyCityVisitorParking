@@ -535,6 +535,32 @@ class BaseProvider(ABC):
         url = self._build_url(path)
         return await self._request(method, url, expect_json=False, **kwargs)
 
+    async def _get_open_data_json(self, url: str, params: Mapping[str, str]) -> Any:
+        """GET a public open data URL as JSON, without provider headers or credentials.
+
+        The request is retried, error mapped and recorded for ``diagnostics()`` like
+        provider requests.
+        """
+
+        async def handle_response(
+            response: aiohttp.ClientResponse,
+            _attempt: int,
+            _attempts: int,
+        ) -> Any:
+            self._plogger.response_status(response.status)
+            self._raise_for_status(response, method="GET", url=url)
+            try:
+                return await response.json()
+            except (aiohttp.ContentTypeError, ValueError) as exc:
+                raise await self._invalid_json_error(response) from exc
+
+        return await self._request_with_retries(
+            "GET",
+            url,
+            request_kwargs={"params": dict(params), "headers": {"Accept": "application/json"}},
+            response_handler=handle_response,
+        )
+
     async def _request(self, method: str, url: str, *, expect_json: bool, **kwargs: Any) -> Any:
         request_kwargs = dict(kwargs)
         operation = request_kwargs.pop("operation", None)

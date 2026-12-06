@@ -13,6 +13,7 @@
 - Fix: `BaseProvider.info` now reports the manifest's `balance_units`; it was always empty. `Client.list_providers()` already reported them.
 - `fetch_all(reservation_target_ids=[...])` also returns the given reservation targets that are not listed, resolved like `get_reservation_target()`, so a caller can keep a user's favorite targets with their paid hours in every refresh. Ids the provider cannot resolve are skipped; only `free_input` providers resolve unlisted ids.
 - `Balance.expires_at`: the UTC ISO 8601 time at which a balance lapses, or `None` when the provider reports none.
+- Amsterdam reads paid hours first from the national parking register as published by RDW Open Data Parkeren (`opendata.rdw.nl`, public data, no credentials sent), with the session schedule as fallback. Providers can use the shared `provider.rdw` helper for the same.
 
 ## 0.6.1
 

@@ -297,7 +297,6 @@ async def test_paid_hours_repeat_the_weekly_schedule_of_a_session(
     monday = date(2026, 1, 19)
     time_frame_data = [[] for _ in range(7)]
     time_frame_data[monday.weekday()] = [{"startTime": "0900", "endTime": "1900"}]
-    items = [{**RESERVATION_SAMPLE, "machine_number": 18773, "time_frame_data": time_frame_data}]
 
     async with aiohttp.ClientSession() as session:
         provider = Provider(
@@ -314,7 +313,7 @@ async def test_paid_hours_repeat_the_weekly_schedule_of_a_session(
         now = datetime.combine(monday, time(12, 30, 15), tzinfo=amsterdam_api._LOCAL_TZ)
         monkeypatch.setattr(provider, "_now", lambda: now)
 
-        blocks = provider._session_paid_hours(items, "18773")
+        blocks = provider._schedule_paid_hours(time_frame_data, monday)
 
     expected = []
     for day in (monday, date(2026, 1, 26), date(2026, 2, 2)):

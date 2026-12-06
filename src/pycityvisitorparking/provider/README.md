@@ -127,6 +127,15 @@ Use `normalize_license_plate()` from `pycityvisitorparking.util`.
 Filter out free windows. Use
 `filter_paid_hours()` from `pycityvisitorparking.util`.
 
+When the provider's own API has no (or too coarse) paid hours, the municipality's
+registration in the national parking register can be read from RDW Open Data
+Parkeren with `RdwPaidParking` from `pycityvisitorparking.provider.rdw`: it maps
+parking machines to their area's basic paid parking time frames, caches them per
+day and backs off after failures. Pass it `self._get_open_data_json`, which GETs
+public JSON without the provider's headers or credentials and records the
+requests for `diagnostics()`. Prefer it only where a machine or area identifier
+links the permit to an RDW area; see the Amsterdam provider.
+
 ## Reservation validation
 
 `start_reservation()` requires both `start_time` and `end_time` as timezone-aware

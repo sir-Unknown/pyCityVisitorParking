@@ -61,13 +61,13 @@ provider exposes the machine as a reservation target with
   `can_select_zone` raises `ValidationError`; nothing is started.
 - `Reservation.reservation_target_id` is the session's `machine_number` when the
   session list reports it.
-- Every target carries its own `paid_hours`, from the newest session at that
-  machine (see `Permit.paid_hours` below). The schedule belongs to the zone, so
-  a machine without sessions of its own takes the newest schedule of a session
-  in the same zone (`zone_description`, which the machine lookup returns). The
-  default target's are `Permit.paid_hours`; `fetch_all()` reads the session list
-  once for the permit, reservations and targets. A machine in a zone without
-  any session in the session list has empty `paid_hours`.
+- Every target carries its own `paid_hours`, found like `Permit.paid_hours`
+  below: the open data of the national parking register first, then the
+  newest session at that machine, then the newest session in the same zone
+  (`zone_description`, which the machine lookup returns). The default target's
+  are `Permit.paid_hours`; `fetch_all()` reads the session list once and looks
+  up the open data of all machines together. A machine that neither source
+  knows has empty `paid_hours`.
 - `ReservationTarget.description` is the machine's zone name, taken from its
   sessions or the machine lookup.
 - `get_reservation_target(machine_number)` validates any machine of the permit's
@@ -97,25 +97,39 @@ provider exposes the machine as a reservation target with
   `expires_at`), then `money_balance` (cents, reported in euros as `EURO`). A
   permit can have both: hours plus money for the reduced parking fee. Each
   balance that is present is reported, `0` included.
-- `Permit.paid_hours` comes from `time_frame_data` in the session list. The
-  portal shows this field as a session's time window ("Tijdsvenster"): the
-  paid parking hours of the session's zone. It is a weekly schedule (index 0
-  is Monday, an empty day is free) and is repeated over today and the next 14
-  days. The newest session at the default machine with a schedule is used
-  (for permits without `can_select_zone`, the newest session with one), so
-  `paid_hours` stays empty until the permit has a session there, and follows a
-  changed schedule only once a newer session carries it. The cost calculator
-  returns no schedule. Whether public holidays deviate from this schedule is
-  unknown. If the session list cannot be read, `paid_hours` is empty and the
-  reason is logged at debug level.
+- `Permit.paid_hours` are the paid parking hours of the default machine over
+  today and the next 14 days, from the first source that knows them:
+  1. The national parking register (NPR), as published by RDW (Open Data
+     Parkeren, area manager `363`): the machine's area (`VERKOOPPUNT`), its
+     paid parking regulation of the basic type (`GEBIED REGELING`, `REGELING`
+     type `B`) and that regulation's weekly time frames (`TIJDVAK`) whose fare
+     charges more than zero (`TARIEFDEEL`). Day cards, events and free parking
+     frames are left out; every frame applies within its own validity dates, so
+     a registered change takes effect on its date. These public datasets are
+     read without credentials, once per day for all machines together (five
+     requests); after a failure, such as a rate limit, they are not asked for an
+     hour.
+  2. `time_frame_data` in the session list. The portal shows this field as a
+     session's time window ("Tijdsvenster"): the weekly paid parking schedule
+     (index 0 is Monday, an empty day is free) of the session's zone. The
+     newest session at the machine with a schedule is used, else the newest
+     one in its zone; for permits without `can_select_zone` (no machine) the
+     newest session with one, and the open data does not apply. It follows a
+     changed schedule only once a newer session carries it.
+
+  Whether public holidays deviate is unknown to both. If neither source knows
+  the machine, `paid_hours` is empty and the reason is logged at debug level.
+  The cost calculator returns no schedule.
 - Weekly clock values accept integers and ASCII digit strings in `HHmm` form,
   with or without leading zeros (`900`, `"900"`, and `"0900"` all mean 09:00).
   Midnight is `0` or `"0000"`. Booleans, floats, invalid clock times, and
   unsupported formats are rejected; valid blocks in the same schedule are kept.
-- Debug logging reports how many sessions were read, how many are at the
-  machine and how many of those carry a schedule. A weekly summary reports day
-  shapes, accepted and rejected block counts, and rejected field types/reasons,
-  never machine numbers, response values or arbitrary response keys. The
+- Debug logging reports which source gave the paid hours, the open data
+  status, whether both sources agree, how many sessions were read, how many are
+  at the machine and how many of those carry a schedule. A weekly summary
+  reports day shapes, accepted and rejected block counts, and rejected field
+  types/reasons, never machine numbers, response values or arbitrary response
+  keys. The
   `diagnostics entry` debug lines are the exception: they hold the same
   sanitized responses as `diagnostics()` below. To investigate missing hours,
   enable `pycityvisitorparking` debug logging and refresh the permit; no
@@ -124,13 +138,18 @@ provider exposes the machine as a reservation target with
   end reservations.
 - `diagnostics()` shows the values of `time_frame_data`, `zone_description`,
   `machine_number`, `favorite_machine_number`, `time_balance`,
-  `time_balance_expires_at`, `money_balance` and session `status`; every other
-  value, including license plates, zone ids and session times, only by type.
-  Its `summary.paid_hours` holds, per parking
-  machine (`any` without zone selection), the counts from the debug log above,
-  `source` (`machine`, `zone` or none), the list position (0 is newest) and
-  status of the session the schedule was taken from, the weekly schedule summary
-  and the number of paid-hours blocks.
+  `time_balance_expires_at`, `money_balance`, session `status` and the public
+  open data fields (areas, regulations, time frames and fares, but not the
+  machine's address); every other value, including license plates, zone ids
+  and session times, only by type. Its `summary.paid_hours` holds, per parking
+  machine (`any` without zone selection), the `source` used (`rdw`,
+  `session_machine`, `session_zone` or none), the number of paid-hours blocks,
+  `sources_agree` (whether the open data and the session schedule give the same
+  paid hours, or `null` when one is missing), the open data result (`status`
+  `ok`, `not_found`, `unavailable` with its error, or `not_applicable`; the
+  area, regulations and weekly schedule) and the session result (the counts from
+  the debug log above, the list position (0 is newest) and status of the session
+  used, and its weekly schedule summary).
   A diagnostics download after a permit refresh therefore shows where the paid
   hours came from, or why there are none.
 - `start_reservation` sends the parking machine fields described in

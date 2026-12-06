@@ -22,6 +22,9 @@ DEFAULT_HEADERS = {
     "User-Agent": "pycityvisitorparking-amsterdam",
 }
 
+# Amsterdam's area manager id in the national parking register (RDW open data).
+RDW_AREA_MANAGER_ID: str = "363"
+
 __all__ = [
     "CLIENT_PRODUCT_ENDPOINT",
     "DEFAULT_API_URI",
@@ -37,4 +40,5 @@ __all__ = [
     "PERMIT_LIST_ENDPOINT",
     "PERMIT_LIST_FOR_CLIENT_ENDPOINT",
     "PERMIT_OVERVIEW_PRODUCT_LIST_ENDPOINT",
+    "RDW_AREA_MANAGER_ID",
 ]

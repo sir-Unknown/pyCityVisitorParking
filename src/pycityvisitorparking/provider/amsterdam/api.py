@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import format_datetime, parsedate_to_datetime
@@ -34,6 +34,7 @@ from ...models import (
 from ...util import parse_timestamp
 from ..base import BaseProvider
 from ..loader import ProviderManifest
+from ..rdw import RdwPaidParking
 from .const import (
     CLIENT_PRODUCT_ENDPOINT,
     DEFAULT_API_URI,
@@ -49,6 +50,7 @@ from .const import (
     PERMIT_LIST_ENDPOINT,
     PERMIT_LIST_FOR_CLIENT_ENDPOINT,
     PERMIT_OVERVIEW_PRODUCT_LIST_ENDPOINT,
+    RDW_AREA_MANAGER_ID,
 )
 
 try:
@@ -75,16 +77,28 @@ class Provider(BaseProvider):
 
     # The paid parking schedule, its zone text, parking machine numbers, balances,
     # their expiry and session status hold no credentials or personal data.
-    # License plates, zone ids and session times are left out.
+    # License plates, zone ids and session times are left out. The remaining keys
+    # are public RDW open data (areas, regulations, time frames and fares); the
+    # parking machine's address there (sellingpointdesc) stays out.
     _DIAGNOSTICS_SAFE_KEYS = frozenset(
         {
+            "amountfarepart",
+            "areaid",
+            "daytimeframe",
+            "endtimetimeframe",
+            "farecalculationcode",
             "favorite_machine_number",
             "machine_number",
             "money_balance",
+            "regulationdesc",
+            "regulationid",
+            "regulationtype",
+            "starttimetimeframe",
             "status",
             "time_balance",
             "time_balance_expires_at",
             "time_frame_data",
+            "usageid",
             "zone_description",
         }
     )
@@ -125,6 +139,8 @@ class Provider(BaseProvider):
         # Parking machine -> (zone_id, zone_description) from the machine lookup. A
         # machine's zone does not change, so each machine is looked up once per login.
         self._machine_zones: dict[int, tuple[int | str | None, str | None]] = {}
+        # Paid parking schedules of parking machines from the national parking register.
+        self._rdw = RdwPaidParking(self._get_open_data_json, RDW_AREA_MANAGER_ID)
 
     async def login(self, credentials: Mapping[str, str] | None = None, **kwargs: str) -> None:
         """Authenticate against the provider."""
@@ -184,6 +200,8 @@ class Provider(BaseProvider):
                 "could not fetch paid hours: %s: %s", type(exc).__name__, exc.detail
             )
             items = []
+        self._cache_parking_context(data)
+        await self._prefetch_paid_areas(self._default_machines())
         permit = self._permit_from(data, items)
         self._plogger.operation_completed("get_permit")
         return permit
@@ -205,12 +223,16 @@ class Provider(BaseProvider):
         await self._ensure_parking_context()
         if not self._can_select_zone or self._machine_number is None:
             return []
-        return self._targets(await self._fetch_session_items())
+        items = await self._fetch_session_items()
+        await self._prefetch_paid_areas(self._target_machines(items))
+        return self._targets(items)
 
     async def get_reservation_target(self, reservation_target_id: str) -> ReservationTarget:
         """Return a parking machine of the permit's zones as target, with its paid hours."""
-        machine = await self._validated_target_machine(reservation_target_id)
-        return self._target(str(machine), await self._fetch_session_items())
+        machine = str(await self._validated_target_machine(reservation_target_id))
+        items = await self._fetch_session_items()
+        await self._prefetch_paid_areas([machine])
+        return self._target(machine, items)
 
     async def fetch_all(
         self,
@@ -219,12 +241,22 @@ class Provider(BaseProvider):
         """Return all data from one read of the session list.
 
         Requested parking machines that are not listed are resolved from the same
-        session list; only their zone is looked up, once per machine.
+        session list; only their zone is looked up, once per machine. The paid
+        parking schedules of all machines are looked up together.
         """
         data, items, favorites = await asyncio.gather(
             self._fetch_client_product(),
             self._fetch_session_items(),
             self.list_favorites(),
+        )
+        self._cache_parking_context(data)
+        requested = [
+            str(int(text))
+            for target_id in reservation_target_ids
+            if (text := target_id.strip()).isascii() and text.isdigit() and int(text)
+        ]
+        await self._prefetch_paid_areas(
+            [*self._default_machines(), *self._target_machines(items), *requested]
         )
         permit = self._permit_from(data, items)
 
@@ -261,13 +293,13 @@ class Provider(BaseProvider):
         """Map the client product; the paid hours are those of the default machine."""
         self._cache_parking_context(data)
         if not self._can_select_zone:
-            paid_hours = self._session_paid_hours(items, None)
+            paid_hours = self._machine_paid_hours(items, None)
         elif self._machine_number is None:
             self._plogger.debug("no paid hours: permit has no default parking machine")
             paid_hours = []
         else:
             machine = str(self._machine_number)
-            paid_hours = self._session_paid_hours(
+            paid_hours = self._machine_paid_hours(
                 items, machine, self._machine_zone_name(machine, items)
             )
         return self._map_permit(
@@ -276,7 +308,13 @@ class Provider(BaseProvider):
             paid_hours=paid_hours,
         )
 
-    def _targets(self, items: list[dict[str, Any]]) -> list[ReservationTarget]:
+    def _default_machines(self) -> list[str]:
+        """Return the permit's default parking machine, when it has one to select."""
+        if not self._can_select_zone or self._machine_number is None:
+            return []
+        return [str(self._machine_number)]
+
+    def _target_machines(self, items: list[dict[str, Any]]) -> list[str]:
         """Return the default machine, then the other machines of open sessions."""
         if not self._can_select_zone or self._machine_number is None:
             return []
@@ -288,7 +326,18 @@ class Provider(BaseProvider):
             and reservation.reservation_target_id != default_id
             and reservation.reservation_target_id.isdigit()
         }
-        return [self._target(machine, items) for machine in [default_id, *sorted(others, key=int)]]
+        return [default_id, *sorted(others, key=int)]
+
+    async def _prefetch_paid_areas(self, machines: Iterable[str]) -> None:
+        """Look up the paid parking schedules of ``machines`` in the open data, once a day."""
+        await self._rdw.prefetch(machines, self._local_today(), self._now())
+
+    def _local_today(self) -> date:
+        return self._now().astimezone(_LOCAL_TZ).date()
+
+    def _targets(self, items: list[dict[str, Any]]) -> list[ReservationTarget]:
+        """Return the default machine, then the other machines of open sessions."""
+        return [self._target(machine, items) for machine in self._target_machines(items)]
 
     def _target(self, machine: str, items: list[dict[str, Any]]) -> ReservationTarget:
         zone = self._machine_zone_name(machine, items)
@@ -296,7 +345,7 @@ class Provider(BaseProvider):
             id=machine,
             name=machine,
             description=zone,
-            paid_hours=self._session_paid_hours(items, machine, zone),
+            paid_hours=self._machine_paid_hours(items, machine, zone),
         )
 
     def _machine_zone_name(self, machine: str, items: list[dict[str, Any]]) -> str | None:
@@ -656,18 +705,97 @@ class Provider(BaseProvider):
             balances=self._extract_balances(data),
         )
 
-    def _session_paid_hours(
+    def _machine_paid_hours(
         self, items: list[dict[str, Any]], machine: str | None, zone: str | None = None
     ) -> list[PaidHoursBlock]:
-        """Return paid parking windows for today and the next days from the session list.
+        """Return paid parking windows for today and the next days.
+
+        For a parking machine, the paid parking schedule registered for its area in
+        the national parking register (RDW open data) comes first. Without it, the
+        weekly schedule of the newest matching parking session is used (see
+        ``_session_schedule``); permits without zone selection only have that one.
+        Without either the paid hours are unknown and empty. Diagnostics show both
+        sources and whether they agree.
+        """
+        today = self._local_today()
+        time_frame_data, sessions = self._session_schedule(items, machine, zone)
+        session_hours = (
+            self._schedule_paid_hours(time_frame_data, today)
+            if time_frame_data is not None
+            else None
+        )
+        rdw, rdw_hours = self._rdw_paid_hours(machine, today)
+        if rdw_hours is not None:
+            paid_hours, source = rdw_hours, "rdw"
+        elif session_hours is not None:
+            paid_hours, source = session_hours, f"session_{sessions['source']}"
+        else:
+            paid_hours, source = [], None
+        agree = None if rdw_hours is None or session_hours is None else rdw_hours == session_hours
+        self._plogger.debug(
+            "paid parking hours: source=%s open_data=%s sources_agree=%s blocks=%d",
+            source,
+            rdw["status"],
+            agree,
+            len(paid_hours),
+        )
+        self._diagnostics_summary.setdefault("paid_hours", {})[machine or "any"] = {
+            "source": source,
+            "paid_hours_blocks": len(paid_hours),
+            "sources_agree": agree,
+            "rdw": rdw,
+            "sessions": sessions,
+        }
+        return paid_hours
+
+    def _rdw_paid_hours(
+        self, machine: str | None, today: date
+    ) -> tuple[dict[str, Any], list[PaidHoursBlock] | None]:
+        """Return the open data summary and paid hours of a parking machine, if known."""
+        if machine is None or not machine.isdigit():
+            return {"status": "not_applicable"}, None
+        lookup = self._rdw.lookup(machine, today)
+        if lookup.area is None:
+            summary: dict[str, Any] = {"status": lookup.status}
+            if lookup.error:
+                summary["error"] = lookup.error
+            return summary, None
+        area = lookup.area
+        entries: list[tuple[PaidHoursBlock, bool]] = []
+        for offset in range(_PAID_HOURS_DAYS + 1):
+            day = today + timedelta(days=offset)
+            midnight = datetime.combine(day, time(), tzinfo=_LOCAL_TZ)
+            for start, end in area.minutes_on(day):
+                start_local = midnight + timedelta(minutes=start)
+                end_local = midnight + timedelta(minutes=end)
+                entries.append(
+                    (
+                        PaidHoursBlock(
+                            start_time=self._format_utc_timestamp(start_local),
+                            end_time=self._format_utc_timestamp(end_local),
+                        ),
+                        True,
+                    )
+                )
+        summary = {
+            "status": "ok",
+            "area": area.area_id,
+            "regulations": list(area.regulations),
+            "schedule": area.week(today),
+        }
+        return summary, self._filter_paid_hours(entries)
+
+    def _session_schedule(
+        self, items: list[dict[str, Any]], machine: str | None, zone: str | None
+    ) -> tuple[list[Any] | None, dict[str, Any]]:
+        """Return the weekly schedule of the newest matching session, and a summary.
 
         Each parking session carries ``time_frame_data``, the weekly paid
         parking schedule (index 0 is Monday) of its zone, which the portal shows
         as the session's time window. The newest session at ``machine`` (any
         session when ``None``) with a schedule is used; without one, the newest
         session in the machine's ``zone`` with a schedule, since the schedule
-        belongs to the zone. ``items`` is newest first. Without such a session the
-        paid hours are unknown and empty.
+        belongs to the zone. ``items`` is newest first.
         """
         matching = [
             (position, item)
@@ -706,11 +834,9 @@ class Provider(BaseProvider):
             "source": source,
             "used_session": None,
             "schedule": None,
-            "paid_hours_blocks": 0,
         }
-        self._diagnostics_summary.setdefault("paid_hours", {})[machine or "any"] = summary
         if not with_schedule:
-            return []
+            return None, summary
         position, used = with_schedule[0]
         time_frame_data = used["time_frame_data"]
         status = used.get("status")
@@ -722,14 +848,15 @@ class Provider(BaseProvider):
         }
         summary["schedule"] = description
         self._plogger.debug("weekly paid parking schedule: %s", description)
-        today = self._now().astimezone(_LOCAL_TZ).date()
+        return time_frame_data, summary
+
+    def _schedule_paid_hours(self, time_frame_data: list[Any], today: date) -> list[PaidHoursBlock]:
+        """Expand a session's weekly schedule over today and the next days."""
         entries: list[tuple[PaidHoursBlock, bool]] = []
         for offset in range(_PAID_HOURS_DAYS + 1):
             target_date = today + timedelta(days=offset)
             entries.extend(self._map_time_frame_data_for_date(time_frame_data, target_date))
-        paid_hours = self._filter_paid_hours(entries)
-        summary["paid_hours_blocks"] = len(paid_hours)
-        return paid_hours
+        return self._filter_paid_hours(entries)
 
     @staticmethod
     def _has_schedule(item: dict[str, Any]) -> bool:

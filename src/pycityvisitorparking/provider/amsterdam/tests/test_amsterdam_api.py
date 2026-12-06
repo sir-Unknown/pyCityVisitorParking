@@ -116,6 +116,8 @@ def _routes(**overrides: list[_FakeResponse]) -> dict[tuple[str, str], list[_Fak
         ],
         ("PATCH", "/api/v1/ssp/parking_session/9/edit"): [_FakeResponse(STARTED_SESSION)],
         ("GET", "/api/v1/ssp/favorite_vrn/list"): [_FakeResponse({"favorite_vrns": []})],
+        # The open data does not know the machines unless a test says otherwise.
+        ("GET", "/resource/fk68-nf2y.json"): [_FakeResponse([])],
     }
     for key, value in overrides.items():
         method, suffix = key.split("|")
@@ -405,14 +407,21 @@ async def test_diagnostics_show_the_schedule_machine_and_summary_but_not_the_acc
     assert diagnostics["summary"] == {
         "paid_hours": {
             "1111": {
-                "sessions": 2,
-                "at_machine": 1,
-                "with_schedule": 1,
-                "in_zone_with_schedule": 0,
-                "source": "machine",
-                "used_session": {"position": 1, "status": "COMPLETED"},
-                "schedule": "days=[1, 1, 1, 1, 1, 1, 0] blocks=6 accepted=6 rejected=0 reasons={}",
+                "source": "session_machine",
                 "paid_hours_blocks": len(permit.paid_hours),
+                "sources_agree": None,
+                "rdw": {"status": "not_found"},
+                "sessions": {
+                    "sessions": 2,
+                    "at_machine": 1,
+                    "with_schedule": 1,
+                    "in_zone_with_schedule": 0,
+                    "source": "machine",
+                    "used_session": {"position": 1, "status": "COMPLETED"},
+                    "schedule": (
+                        "days=[1, 1, 1, 1, 1, 1, 0] blocks=6 accepted=6 rejected=0 reasons={}"
+                    ),
+                },
             }
         }
     }
@@ -662,11 +671,151 @@ async def test_requested_machine_without_sessions_uses_the_schedule_of_its_zone(
     assert len(session.calls_to("/get_by_machine_number")) == 1
     assert len(session.calls_to("/parking_session/list")) == 2
     summary = provider.diagnostics()["summary"]["paid_hours"]["2222"]
-    assert (summary["at_machine"], summary["in_zone_with_schedule"], summary["source"]) == (
+    sessions = summary["sessions"]
+    assert (sessions["at_machine"], sessions["in_zone_with_schedule"], summary["source"]) == (
         0,
         1,
-        "zone",
+        "session_zone",
     )
+
+
+def _open_data(machine: int, start: str = "900", end: str = "1900") -> dict[str, Any]:
+    """Return RDW open data routes registering ``machine`` in a Monday-Saturday paid area."""
+    days = ("MAANDAG", "DINSDAG", "WOENSDAG", "DONDERDAG", "VRIJDAG", "ZATERDAG")
+    return {
+        "GET|/resource/fk68-nf2y.json": [
+            _FakeResponse(
+                [
+                    {
+                        "sellingpointid": str(machine),
+                        "areaid": "T14C",
+                        "startdatesellingpoint": "20060404",
+                        "enddatesellingpoint": "29991231",
+                    }
+                ]
+            )
+        ],
+        "GET|/resource/qtex-qwd8.json": [
+            _FakeResponse(
+                [
+                    {
+                        "areaid": "T14C",
+                        "regulationid": "BP14C",
+                        "usageid": "BETAALDP",
+                        "startdatearearegulation": "20050101000000",
+                        "enddatearearegulation": "29991231235959",
+                    }
+                ]
+            )
+        ],
+        "GET|/resource/yefi-qfiq.json": [
+            _FakeResponse(
+                [
+                    {
+                        "regulationid": "BP14C",
+                        "regulationtype": "B",
+                        "regulationdesc": "Basistarief TC4 ma-za 09-19",
+                        "startdateregulation": "20050101",
+                        "enddateregulation": "29991231",
+                    }
+                ]
+            )
+        ],
+        "GET|/resource/ixf8-gtwq.json": [
+            _FakeResponse(
+                [
+                    {
+                        "regulationid": "BP14C",
+                        "daytimeframe": day,
+                        "starttimetimeframe": start,
+                        "endtimetimeframe": end,
+                        "farecalculationcode": "TC4",
+                        "startdatetimeframe": "20250711000000",
+                        "enddatetimeframe": "29991231235959",
+                    }
+                    for day in days
+                ]
+            )
+        ],
+        "GET|/resource/534e-5vdg.json": [
+            _FakeResponse(
+                [
+                    {
+                        "farecalculationcode": "TC4",
+                        "amountfarepart": "0.06983333",
+                        "startdatefarepart": "20260112",
+                        "enddatefarepart": "29991231",
+                    }
+                ]
+            )
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("session_start", "session_end", "agree"),
+    [(900, 1900, True), (800, 2300, False)],
+)
+async def test_open_data_schedule_comes_before_the_session_schedule(
+    monkeypatch: pytest.MonkeyPatch, session_start: int, session_end: int, agree: bool
+) -> None:
+    week = [*_schedule(session_start, session_end)[:6], []]
+    session = _RoutedSession(
+        _routes(
+            **_open_data(1111),
+            **{"GET|/api/v1/ssp/parking_session/list": _sessions(_past_session(1111, week))},
+        )
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    permit, *_ = await provider.fetch_all()
+    await provider.fetch_all()
+
+    # 2030-01-01 is a Tuesday; 09:00-19:00 in Amsterdam is 08:00-18:00 UTC.
+    assert permit.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z")
+    summary = provider.diagnostics()["summary"]["paid_hours"]["1111"]
+    assert summary["source"] == "rdw"
+    assert summary["sources_agree"] is agree
+    assert summary["rdw"] == {
+        "status": "ok",
+        "area": "T14C",
+        "regulations": ["Basistarief TC4 ma-za 09-19"],
+        "schedule": [*[["0900-1900"]] * 6, []],
+    }
+    # The open data is asked once a day, without the portal's credentials.
+    [call] = session.calls_to("/resource/fk68-nf2y.json")
+    assert "Authorization" not in call["kwargs"]["headers"]
+    assert "1111" in call["kwargs"]["params"]["$where"]
+
+
+async def test_unavailable_open_data_falls_back_to_sessions_and_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _RoutedSession(
+        _routes(
+            **{
+                "GET|/resource/fk68-nf2y.json": [_FakeResponse([], status=429)],
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(1111, _schedule(900, 1900))
+                ),
+            }
+        )
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    permit, *_ = await provider.fetch_all()
+    await provider.fetch_all()
+
+    assert permit.paid_hours[0] == PaidHoursBlock("2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z")
+    summary = provider.diagnostics()["summary"]["paid_hours"]["1111"]
+    assert summary["source"] == "session_machine"
+    assert summary["rdw"] == {"status": "unavailable", "error": "RateLimitError"}
+    # No new attempt within the backoff.
+    assert len(session.calls_to("/resource/fk68-nf2y.json")) == 1
 
 
 async def test_unknown_machine_cannot_be_resolved_as_target() -> None:

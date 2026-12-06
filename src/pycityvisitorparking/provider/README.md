@@ -241,6 +241,12 @@ from responses, such as how many sessions carried a schedule, go into
 only counts, enums and other values without personal data there; it is not
 sanitized.
 
+Every entry is also logged at debug level as `diagnostics entry {...}`. Home
+Assistant offers a diagnostics download only for a loaded config entry, so for
+an entry that failed to set up, its debug log is where these entries show up.
+A request that does not go through `_request_with_retries` (such as DVS
+Portal's XSRF bootstrap) records itself with `_record_response()`.
+
 ## Documentation and changelog
 
 Each provider must include:

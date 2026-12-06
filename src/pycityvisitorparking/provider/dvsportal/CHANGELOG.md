@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `diagnostics()` shows the values of `BlockTimes`, `Balance` and `ZoneCode`; all other values only by type.
+- `diagnostics()` also records the XSRF bootstrap (`app.env.js` and the portal page): status, media type and whether the XSRF cookie name was found, or the error.
 
 ## 0.6.0
 

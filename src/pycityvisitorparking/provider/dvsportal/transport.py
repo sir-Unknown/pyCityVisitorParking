@@ -99,12 +99,21 @@ class PortalTransport:
                         response.status,
                         env_url,
                     )
+                # Only whether the cookie name was found; the script is not kept.
+                self._provider._record_response(
+                    "GET",
+                    env_url,
+                    {},
+                    response,
+                    data={"xsrf_cookie_name_found": step1_ok} if response.status == 200 else None,
+                )
         except Exception as exc:
             self._plogger.debug(
                 "app.env.js bootstrap failed url=%s error=%s",
                 env_url,
                 exc.__class__.__name__,
             )
+            self._provider._record_response("GET", env_url, {}, None, error=exc)
 
         # Step 2: load the Angular HTML page so the server sets the XSRF
         # cookie in the aiohttp session cookie jar.  This mirrors what a
@@ -120,6 +129,7 @@ class PortalTransport:
                     html_url,
                 )
                 await response.read()
+                self._provider._record_response("GET", html_url, {}, response)
                 if response.status == 200:
                     step2_ok = True
         except Exception as exc:
@@ -128,6 +138,7 @@ class PortalTransport:
                 html_url,
                 exc.__class__.__name__,
             )
+            self._provider._record_response("GET", html_url, {}, None, error=exc)
 
         if step1_ok and step2_ok:
             self._state.app_env_fetched = True

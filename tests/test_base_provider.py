@@ -621,6 +621,24 @@ async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
 
 
 @pytest.mark.asyncio
+async def test_diagnostics_entries_are_logged_sanitized_at_debug_level(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = _diagnostics_provider([_FakeResponse(json_data={"token": "tok-123456"})])
+
+    with caplog.at_level(logging.DEBUG):
+        await provider._request_json("POST", "/login", json={"password": "pw-secret"})
+
+    [record] = [r for r in caplog.records if "diagnostics entry" in r.getMessage()]
+    assert record.levelno == logging.DEBUG
+    message = record.getMessage()
+    assert "'request': {'password': '<str:9>'}" in message
+    assert "'response': {'token': '<str:10>'}" in message
+    assert "pw-secret" not in caplog.text
+    assert "tok-123456" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
     provider = _diagnostics_provider(
         [

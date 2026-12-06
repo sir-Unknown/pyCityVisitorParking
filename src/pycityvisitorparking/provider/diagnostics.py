@@ -96,8 +96,8 @@ class ResponseRecorder:
         response: Any = None,
         error: str | None = None,
         error_code: str | None = None,
-    ) -> None:
-        """Record one response, or the error that replaced it.
+    ) -> dict[str, Any]:
+        """Record one response, or the error that replaced it, and return the entry.
 
         Only the media type of ``content_type`` is kept, without parameters.
         """
@@ -119,6 +119,7 @@ class ResponseRecorder:
         else:
             entry["response"] = sanitize(response, self._safe_keys)
         self._entries.append(entry)
+        return entry
 
     def snapshot(self) -> list[dict[str, Any]]:
         """Return a copy of the recorded entries, oldest first."""

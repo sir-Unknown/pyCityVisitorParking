@@ -503,12 +503,17 @@ class BaseProvider(ABC):
         data: Any = None,
         error: Exception | None = None,
     ) -> None:
-        """Record a response, or the error that replaced it, for ``diagnostics()``."""
+        """Record a response, or the error that replaced it, for ``diagnostics()``.
+
+        The sanitized entry is also logged at debug level, so Home Assistant's
+        debug log shows it when the entry failed to set up and offers no
+        diagnostics download.
+        """
         request = request_kwargs.get("json")
         if request is None and isinstance(request_kwargs.get("data"), Mapping):
             request = request_kwargs["data"]
         error_code = getattr(error, "error_code", None)
-        self._responses.record(
+        entry = self._responses.record(
             at=self._now(),
             method=method,
             url=url,
@@ -519,6 +524,7 @@ class BaseProvider(ABC):
             error=type(error).__name__ if error is not None else None,
             error_code=str(error_code) if error_code is not None else None,
         )
+        self._plogger.debug("diagnostics entry %s", entry)
 
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
         url = self._build_url(path)

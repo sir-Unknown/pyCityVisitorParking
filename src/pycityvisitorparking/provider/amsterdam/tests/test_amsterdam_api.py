@@ -408,6 +408,8 @@ async def test_diagnostics_show_the_schedule_machine_and_summary_but_not_the_acc
                 "sessions": 2,
                 "at_machine": 1,
                 "with_schedule": 1,
+                "in_zone_with_schedule": 0,
+                "source": "machine",
                 "used_session": {"position": 1, "status": "COMPLETED"},
                 "schedule": "days=[1, 1, 1, 1, 1, 1, 0] blocks=6 accepted=6 rejected=0 reasons={}",
                 "paid_hours_blocks": len(permit.paid_hours),
@@ -621,6 +623,50 @@ async def test_machine_without_sessions_is_a_target_without_paid_hours() -> None
     target = await provider.get_reservation_target("3333")
 
     assert target == ReservationTarget(id="3333", name="3333", paid_hours=[])
+
+
+async def test_requested_machine_without_sessions_uses_the_schedule_of_its_zone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    zone = "BV87 Zuid 7.1"
+    session = _RoutedSession(
+        _routes(
+            **{
+                "GET|/api/v1/ssp/parking_session/list": _sessions(
+                    _past_session(4444, _schedule(800, 2300), zone_description="Other zone"),
+                    _past_session(1111, _schedule(900, 1900), zone_description=zone),
+                ),
+                "POST|/get_by_machine_number": [
+                    _FakeResponse({"zone": {"zone_id": 77, "zone_description": f" {zone} "}})
+                ],
+            }
+        )
+    )
+    provider = _provider(session)
+    await provider.login({"username": "u", "password": "p"})
+    monkeypatch.setattr(provider, "_now", lambda: _times()[0])
+
+    # "abc" is no machine number; "01111" is the listed default machine.
+    for _ in range(2):
+        *_, targets = await provider.fetch_all(reservation_target_ids=["2222", "abc", "01111"])
+
+    assert [(target.id, target.description) for target in targets] == [
+        ("1111", zone),
+        ("2222", zone),
+    ]
+    assert targets[1].paid_hours[0] == PaidHoursBlock(
+        "2030-01-01T08:00:00Z", "2030-01-01T18:00:00Z"
+    )
+    assert targets[1].paid_hours == targets[0].paid_hours
+    # The zone of a machine is looked up once and the session list read once per refresh.
+    assert len(session.calls_to("/get_by_machine_number")) == 1
+    assert len(session.calls_to("/parking_session/list")) == 2
+    summary = provider.diagnostics()["summary"]["paid_hours"]["2222"]
+    assert (summary["at_machine"], summary["in_zone_with_schedule"], summary["source"]) == (
+        0,
+        1,
+        "zone",
+    )
 
 
 async def test_unknown_machine_cannot_be_resolved_as_target() -> None:

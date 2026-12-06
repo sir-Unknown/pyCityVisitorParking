@@ -62,12 +62,19 @@ provider exposes the machine as a reservation target with
 - `Reservation.reservation_target_id` is the session's `machine_number` when the
   session list reports it.
 - Every target carries its own `paid_hours`, from the newest session at that
-  machine (see `Permit.paid_hours` below). The default target's are
-  `Permit.paid_hours`; `fetch_all()` reads the session list once for the
-  permit, reservations and targets. A machine without any session in the
-  session list has empty `paid_hours`.
+  machine (see `Permit.paid_hours` below). The schedule belongs to the zone, so
+  a machine without sessions of its own takes the newest schedule of a session
+  in the same zone (`zone_description`, which the machine lookup returns). The
+  default target's are `Permit.paid_hours`; `fetch_all()` reads the session list
+  once for the permit, reservations and targets. A machine in a zone without
+  any session in the session list has empty `paid_hours`.
+- `ReservationTarget.description` is the machine's zone name, taken from its
+  sessions or the machine lookup.
 - `get_reservation_target(machine_number)` validates any machine of the permit's
   zones through `get_by_machine_number` and returns it with its paid hours.
+  `fetch_all(reservation_target_ids=[...])` does the same for requested machines
+  from the refresh's session list. Each machine's zone is looked up once per
+  login.
 
 ## Supported operations
 
@@ -119,8 +126,9 @@ provider exposes the machine as a reservation target with
   and session `status`; every other value, including license plates, zone ids
   and session times, only by type. Its `summary.paid_hours` holds, per parking
   machine (`any` without zone selection), the counts from the debug log above,
-  the list position (0 is newest) and status of the session the schedule was
-  taken from, the weekly schedule summary and the number of paid-hours blocks.
+  `source` (`machine`, `zone` or none), the list position (0 is newest) and
+  status of the session the schedule was taken from, the weekly schedule summary
+  and the number of paid-hours blocks.
   A diagnostics download after a permit refresh therefore shows where the paid
   hours came from, or why there are none.
 - `start_reservation` sends the parking machine fields described in

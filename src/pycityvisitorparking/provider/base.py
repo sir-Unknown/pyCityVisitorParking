@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, ClassVar, Literal, Protocol, TypeVar, overload
@@ -26,6 +26,7 @@ from ..exceptions import (
 )
 from ..exceptions import TimeoutError as RequestTimeoutError
 from ..models import (
+    RESERVATION_TARGET_SELECTION_FREE_INPUT,
     Balance,
     Favorite,
     PaidHoursBlock,
@@ -628,13 +629,16 @@ class BaseProvider(ABC):
 
     async def fetch_all(
         self,
+        reservation_target_ids: Sequence[str] = (),
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
         """Return permit, reservations, favorites, and reservation targets in one batch.
 
-        The targets are those of ``list_reservation_targets``. Providers that serve
-        these from a single HTTP response, or that would otherwise fetch the same data
-        twice, should override this method for efficiency. The default implementation
-        calls the four individual methods concurrently.
+        The targets are those of ``list_reservation_targets``, followed by each id in
+        ``reservation_target_ids`` that is not listed, resolved like
+        ``get_reservation_target`` (see ``_with_reservation_targets``). Providers that
+        serve these from a single HTTP response, or that would otherwise fetch the same
+        data twice, should override this method for efficiency. The default
+        implementation calls the four individual methods concurrently.
         """
         permit, reservations, favorites, targets = await asyncio.gather(
             self.get_permit(),
@@ -642,7 +646,45 @@ class BaseProvider(ABC):
             self.list_favorites(),
             self.list_reservation_targets(),
         )
+        targets = await self._with_reservation_targets(targets, reservation_target_ids)
         return permit, reservations, favorites, targets
+
+    async def _with_reservation_targets(
+        self,
+        targets: list[ReservationTarget],
+        reservation_target_ids: Sequence[str],
+        resolve: Callable[[str], Awaitable[ReservationTarget]] | None = None,
+    ) -> list[ReservationTarget]:
+        """Return ``targets`` followed by the requested ids that are not listed.
+
+        Only ``free_input`` providers resolve ids outside their list; for others the
+        listed targets are complete. Ids are resolved in order with ``resolve``
+        (``get_reservation_target`` by default); an id the provider rejects with
+        ``ValidationError`` is skipped, as is one that resolves to a listed target.
+        """
+        if (
+            not reservation_target_ids
+            or self.reservation_target_selection != RESERVATION_TARGET_SELECTION_FREE_INPUT
+        ):
+            return targets
+        resolve = resolve or self.get_reservation_target
+        result = list(targets)
+        result_ids = {target.id for target in result}
+        requested: set[str] = set()
+        for target_id in reservation_target_ids:
+            if not target_id or target_id in result_ids or target_id in requested:
+                continue
+            requested.add(target_id)
+            try:
+                target = await resolve(target_id)
+            except ValidationError:
+                self._plogger.debug("requested reservation target skipped: not resolvable")
+                continue
+            # A differently written id (such as a leading zero) can name a listed target.
+            if target.id not in result_ids:
+                result_ids.add(target.id)
+                result.append(target)
+        return result
 
     @abstractmethod
     async def login(

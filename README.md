@@ -185,7 +185,7 @@ returned as `Reservation.reservation_target_id`; updating a reservation never ch
 `await provider.get_reservation_target(target_id)` returns one target with its
 `paid_hours`, for example to show the paid hours of a typed `free_input` id before
 starting; an id the provider cannot resolve raises `ValidationError`.
-`fetch_all()` returns `(permit, reservations, favorites, targets)`, so a refresh gets the targets without a second round of requests.
+`fetch_all()` returns `(permit, reservations, favorites, targets)`, so a refresh gets the targets without a second round of requests. `fetch_all(reservation_target_ids=[...])` appends the given ids that are not listed, resolved like `get_reservation_target()`, for example a user's favorite targets; ids the provider cannot resolve are skipped. Only `free_input` providers resolve unlisted ids.
 Target ids are opaque strings; provider-native values stay inside the provider.
 
 ### Diagnostics

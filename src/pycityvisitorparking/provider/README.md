@@ -176,6 +176,10 @@ login key or `start_reservation()` argument. Model it as a reservation target:
   that cannot be resolved. The base implementation only looks the id up in
   `list_reservation_targets()`. Listing the targets of open reservations as well lets
   callers show their paid hours.
+- A provider that overrides `fetch_all()` accepts `reservation_target_ids` and passes
+  its listed targets through `self._with_reservation_targets(targets,
+  reservation_target_ids, resolve)`, where `resolve` builds a target from data the
+  refresh already fetched (it defaults to `get_reservation_target()`).
 - Call `self._validate_reservation_target_id(reservation_target_id)` at the start of
   `start_reservation()`, use the default target when it is `None`, and raise
   `ValidationError` for an id the provider cannot resolve. Without the capability the

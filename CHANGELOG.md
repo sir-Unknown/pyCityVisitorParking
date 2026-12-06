@@ -11,6 +11,7 @@
 - Demo: the Amsterdam demo permit has a `MINUTE` and a `EURO` balance, so the two-balance case can be tried without a real account.
 - Add `BaseProvider.diagnostics()`: the latest 20 provider requests and responses for a diagnostics download, sanitized when they are recorded. Paths lose their query and identifiers, and values are replaced by their type except below the fields a provider lists in `_DIAGNOSTICS_SAFE_KEYS`, so credentials, tokens and personal data stay out. Each entry carries the response's media type, and a failed request its error type and `error_code`; a `summary` holds what the provider derived from the responses. Each entry is also logged at debug level, so an entry that failed to set up, which Home Assistant offers no diagnostics download for, shows them in its debug log. The content follows the provider's API and may change in any release; pass it on unchanged. Providers declare their safe fields; without them only the structure is shown.
 - Fix: `BaseProvider.info` now reports the manifest's `balance_units`; it was always empty. `Client.list_providers()` already reported them.
+- `fetch_all(reservation_target_ids=[...])` also returns the given reservation targets that are not listed, resolved like `get_reservation_target()`, so a caller can keep a user's favorite targets with their paid hours in every refresh. Ids the provider cannot resolve are skipped; only `free_input` providers resolve unlisted ids.
 
 ## 0.6.1
 

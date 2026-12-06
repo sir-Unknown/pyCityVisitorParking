@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import format_datetime, parsedate_to_datetime
@@ -121,6 +121,9 @@ class Provider(BaseProvider):
         self._can_select_zone = False
         self._parking_context_loaded = False
         self._validity_start: datetime | None = None
+        # Parking machine -> (zone_id, zone_description) from the machine lookup. A
+        # machine's zone does not change, so each machine is looked up once per login.
+        self._machine_zones: dict[int, tuple[int | str | None, str | None]] = {}
 
     async def login(self, credentials: Mapping[str, str] | None = None, **kwargs: str) -> None:
         """Authenticate against the provider."""
@@ -162,6 +165,7 @@ class Provider(BaseProvider):
         self._can_select_zone = False
         self._parking_context_loaded = False
         self._validity_start = None
+        self._machine_zones = {}
         self._logged_in = True
         if client_product_id is None:
             client_product_id = await self._fetch_client_product_id()
@@ -204,6 +208,35 @@ class Provider(BaseProvider):
 
     async def get_reservation_target(self, reservation_target_id: str) -> ReservationTarget:
         """Return a parking machine of the permit's zones as target, with its paid hours."""
+        machine = await self._validated_target_machine(reservation_target_id)
+        return self._target(str(machine), await self._fetch_session_items())
+
+    async def fetch_all(
+        self,
+        reservation_target_ids: Sequence[str] = (),
+    ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
+        """Return all data from one read of the session list.
+
+        Requested parking machines that are not listed are resolved from the same
+        session list; only their zone is looked up, once per machine.
+        """
+        data, items, favorites = await asyncio.gather(
+            self._fetch_client_product(),
+            self._fetch_session_items(),
+            self.list_favorites(),
+        )
+        permit = self._permit_from(data, items)
+
+        async def resolve(target_id: str) -> ReservationTarget:
+            return self._target(str(await self._validated_target_machine(target_id)), items)
+
+        targets = await self._with_reservation_targets(
+            self._targets(items), reservation_target_ids, resolve
+        )
+        return permit, self._map_reservations(items), favorites, targets
+
+    async def _validated_target_machine(self, reservation_target_id: str) -> int:
+        """Return the parking machine of a target id, validated against the permit."""
         target_id = self._validate_reservation_target_id(reservation_target_id)
         if target_id is None:
             raise ValidationError("reservation_target_id is required.")
@@ -213,19 +246,7 @@ class Provider(BaseProvider):
             raise ValidationError("reservation_target_id is not supported for this permit.")
         if machine != self._machine_number:
             await self._resolve_machine_zone(machine)
-        return self._target(str(machine), await self._fetch_session_items())
-
-    async def fetch_all(
-        self,
-    ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
-        """Return all data from one read of the session list."""
-        data, items, favorites = await asyncio.gather(
-            self._fetch_client_product(),
-            self._fetch_session_items(),
-            self.list_favorites(),
-        )
-        permit = self._permit_from(data, items)
-        return permit, self._map_reservations(items), favorites, self._targets(items)
+        return machine
 
     async def _fetch_client_product(self) -> Any:
         return await self._request_json(
@@ -244,7 +265,10 @@ class Provider(BaseProvider):
             self._plogger.debug("no paid hours: permit has no default parking machine")
             paid_hours = []
         else:
-            paid_hours = self._session_paid_hours(items, str(self._machine_number))
+            machine = str(self._machine_number)
+            paid_hours = self._session_paid_hours(
+                items, machine, self._machine_zone_name(machine, items)
+            )
         return self._map_permit(
             data,
             client_product_id=self._require_client_product_id(),
@@ -266,9 +290,26 @@ class Provider(BaseProvider):
         return [self._target(machine, items) for machine in [default_id, *sorted(others, key=int)]]
 
     def _target(self, machine: str, items: list[dict[str, Any]]) -> ReservationTarget:
+        zone = self._machine_zone_name(machine, items)
         return ReservationTarget(
-            id=machine, name=machine, paid_hours=self._session_paid_hours(items, machine)
+            id=machine,
+            name=machine,
+            description=zone,
+            paid_hours=self._session_paid_hours(items, machine, zone),
         )
+
+    def _machine_zone_name(self, machine: str, items: list[dict[str, Any]]) -> str | None:
+        """Return the zone name of a parking machine.
+
+        Taken from the newest session at the machine, else from the machine lookup.
+        """
+        for item in items:
+            zone = item.get("zone_description")
+            if self._session_machine(item) == machine and isinstance(zone, str) and zone.strip():
+                return zone.strip()
+        if not machine.isdigit():
+            return None
+        return self._machine_zones.get(int(machine), (None, None))[1]
 
     async def start_reservation(
         self,
@@ -615,15 +656,17 @@ class Provider(BaseProvider):
         )
 
     def _session_paid_hours(
-        self, items: list[dict[str, Any]], machine: str | None
+        self, items: list[dict[str, Any]], machine: str | None, zone: str | None = None
     ) -> list[PaidHoursBlock]:
         """Return paid parking windows for today and the next days from the session list.
 
         Each parking session carries ``time_frame_data``, the weekly paid
         parking schedule (index 0 is Monday) of its zone, which the portal shows
         as the session's time window. The newest session at ``machine`` (any
-        session when ``None``) with a schedule is used; ``items`` is newest
-        first. Without such a session the paid hours are unknown and empty.
+        session when ``None``) with a schedule is used; without one, the newest
+        session in the machine's ``zone`` with a schedule, since the schedule
+        belongs to the zone. ``items`` is newest first. Without such a session the
+        paid hours are unknown and empty.
         """
         matching = [
             (position, item)
@@ -631,21 +674,35 @@ class Provider(BaseProvider):
             if machine is None or self._session_machine(item) == machine
         ]
         with_schedule = [
-            (position, item)
-            for position, item in matching
-            if isinstance(item.get("time_frame_data"), list) and item["time_frame_data"]
+            (position, item) for position, item in matching if self._has_schedule(item)
         ]
+        source = "machine" if with_schedule else None
+        in_zone: list[tuple[int, dict[str, Any]]] = []
+        if not with_schedule and machine is not None and zone:
+            in_zone = [
+                (position, item)
+                for position, item in enumerate(items)
+                if self._has_schedule(item)
+                and isinstance(item.get("zone_description"), str)
+                and item["zone_description"].strip() == zone
+            ]
+            if in_zone:
+                with_schedule, source = in_zone, "zone"
         # Only counts are logged, never machine numbers or response values.
         self._plogger.debug(
-            "paid parking schedule from sessions: sessions=%d at_machine=%d with_schedule=%d",
+            "paid parking schedule from sessions: sessions=%d at_machine=%d "
+            "with_schedule=%d in_zone_with_schedule=%d",
             len(items),
             len(matching),
-            len(with_schedule),
+            len(with_schedule) if source == "machine" else 0,
+            len(in_zone),
         )
         summary: dict[str, Any] = {
             "sessions": len(items),
             "at_machine": len(matching),
-            "with_schedule": len(with_schedule),
+            "with_schedule": len(with_schedule) if source == "machine" else 0,
+            "in_zone_with_schedule": len(in_zone),
+            "source": source,
             "used_session": None,
             "schedule": None,
             "paid_hours_blocks": 0,
@@ -672,6 +729,11 @@ class Provider(BaseProvider):
         paid_hours = self._filter_paid_hours(entries)
         summary["paid_hours_blocks"] = len(paid_hours)
         return paid_hours
+
+    @staticmethod
+    def _has_schedule(item: dict[str, Any]) -> bool:
+        schedule = item.get("time_frame_data")
+        return isinstance(schedule, list) and bool(schedule)
 
     def _session_machine(self, item: dict[str, Any]) -> str | None:
         machine = self._coerce_optional_id(item.get("machine_number"))
@@ -791,7 +853,13 @@ class Provider(BaseProvider):
         return int(text)
 
     async def _resolve_machine_zone(self, machine_number: int) -> int | str | None:
-        """Return the zone of a parking machine, validated against the permit."""
+        """Return the zone id of a parking machine, validated against the permit.
+
+        The zone id and name are cached per machine; a rejected machine is not cached.
+        """
+        cached = self._machine_zones.get(machine_number)
+        if cached is not None:
+            return cached[0]
         client_product_id = self._coerce_client_product_id(self._require_client_product_id())
         try:
             data = await self._request_json(
@@ -815,7 +883,13 @@ class Provider(BaseProvider):
                 ) from None
             raise
         zone = data.get("zone") if isinstance(data, dict) else None
-        return self._coerce_optional_id(zone.get("zone_id")) if isinstance(zone, dict) else None
+        zone_id = self._coerce_optional_id(zone.get("zone_id")) if isinstance(zone, dict) else None
+        name = zone.get("zone_description") if isinstance(zone, dict) else None
+        self._machine_zones[machine_number] = (
+            zone_id,
+            name.strip() if isinstance(name, str) and name.strip() else None,
+        )
+        return zone_id
 
     def _cache_parking_context(self, data: Any) -> None:
         if not isinstance(data, dict):

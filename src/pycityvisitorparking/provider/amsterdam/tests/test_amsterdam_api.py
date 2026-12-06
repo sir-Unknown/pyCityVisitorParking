@@ -473,6 +473,19 @@ async def test_invalid_clock_values_do_not_create_paid_hours(field: str, value: 
 _PRIVATE = {"private-response-key": "secret-value"}
 
 
+def _schedule_log(caplog: pytest.LogCaptureFixture) -> str:
+    """Return the debug log without the sanitized diagnostics entries.
+
+    Those follow the diagnostics rules (keys kept, values only below safe keys);
+    the paid-hours lines must not reveal response keys or values at all.
+    """
+    return "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if "diagnostics entry" not in record.getMessage()
+    )
+
+
 @pytest.mark.parametrize(
     ("items", "diagnostic"),
     [
@@ -502,9 +515,10 @@ async def test_missing_or_empty_paid_hours_have_private_diagnostics(
         permit = await provider.get_permit()
 
     assert permit.paid_hours == []
-    assert diagnostic in caplog.text
-    assert "private-response-key" not in caplog.text
-    assert "secret-value" not in caplog.text
+    log = _schedule_log(caplog)
+    assert diagnostic in log
+    assert "private-response-key" not in log
+    assert "secret-value" not in log
 
 
 async def test_partially_readable_schedule_keeps_valid_hours_without_logging_private_values(
@@ -548,21 +562,22 @@ async def test_partially_readable_schedule_keeps_valid_hours_without_logging_pri
         )
         for day in range(15)
     ]
-    assert "blocks=28 accepted=7 rejected=21" in caplog.text
+    log = _schedule_log(caplog)
+    assert "blocks=28 accepted=7 rejected=21" in log
     for reason in (
         "startTime:str:invalid_HHmm",
         "endTime:bool:invalid_HHmm",
         "endTime:NoneType:missing",
         "block:str:expected_object",
     ):
-        assert reason in caplog.text
+        assert reason in log
     for private in (
         "private-clock-value",
         "private-response-key",
         "secret-value",
         "private-block-value",
     ):
-        assert private not in caplog.text
+        assert private not in log
 
 
 async def test_another_machine_target_has_its_own_paid_hours(

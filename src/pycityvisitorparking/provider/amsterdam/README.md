@@ -107,11 +107,13 @@ provider exposes the machine as a reservation target with
 - Debug logging reports how many sessions were read, how many are at the
   machine and how many of those carry a schedule. A weekly summary reports day
   shapes, accepted and rejected block counts, and rejected field types/reasons,
-  never machine numbers, response values or arbitrary response keys. To
-  investigate missing hours, enable `pycityvisitorparking` debug logging and
-  refresh the permit; no reservation needs to be created. An empty
-  `paid_hours` list can indicate missing data, not just free parking; do not
-  use it alone to automatically end reservations.
+  never machine numbers, response values or arbitrary response keys. The
+  `diagnostics entry` debug lines are the exception: they hold the same
+  sanitized responses as `diagnostics()` below. To investigate missing hours,
+  enable `pycityvisitorparking` debug logging and refresh the permit; no
+  reservation needs to be created. An empty `paid_hours` list can indicate
+  missing data, not just free parking; do not use it alone to automatically
+  end reservations.
 - `diagnostics()` shows the values of `time_frame_data`, `zone_description`,
   `machine_number`, `favorite_machine_number`, `time_balance`, `money_balance`
   and session `status`; every other value, including license plates, zone ids

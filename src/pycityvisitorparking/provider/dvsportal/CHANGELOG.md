@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diagnostics()` shows the values of `BlockTimes`, `Balance` and `ZoneCode`; all other values only by type.
+- `diagnostics()` also records the XSRF bootstrap (`app.env.js` and the portal page): status, media type and whether the XSRF cookie name was found, or the error.
+
 ## 0.6.0
 
 - A `start_reservation` start in the past ("start now") is sent as the current minute, like the official web app; a later start is sent unchanged. See README design decision D1.

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any, Literal, Protocol, TypeVar, overload
+from typing import Any, ClassVar, Literal, Protocol, TypeVar, overload
 from urllib.parse import urlparse
 
 import aiohttp
@@ -18,6 +19,7 @@ from ..exceptions import (
     NetworkError,
     NotFoundError,
     ProviderError,
+    PyCityVisitorParkingError,
     RateLimitError,
     ServiceUnavailableError,
     ValidationError,
@@ -39,6 +41,7 @@ from ..util import (
     normalize_license_plate,
     validate_reservation_times,
 )
+from .diagnostics import ResponseRecorder
 from .loader import ProviderManifest
 from .logger import ProviderLogger, get_provider_logger
 
@@ -80,6 +83,10 @@ class BaseProvider(ABC):
     class _RetryRequest(Exception):
         """Internal signal to retry a request."""
 
+    # Response fields whose values ``diagnostics()`` may show, including everything
+    # below them. Only list fields without credentials, tokens or personal data.
+    _DIAGNOSTICS_SAFE_KEYS: ClassVar[frozenset[str]] = frozenset()
+
     def __init__(
         self,
         session: _HttpSession,
@@ -101,6 +108,10 @@ class BaseProvider(ABC):
         self._request_context_name: str | None = None
         self._ha_cvp_version = "unknown"
         self._pycvp_version = PACKAGE_VERSION
+        self._responses = ResponseRecorder(self._DIAGNOSTICS_SAFE_KEYS)
+        # Provider-computed facts for diagnostics(), such as counts of what a
+        # mapping found. Only counts, enums and other non-personal values belong here.
+        self._diagnostics_summary: dict[str, Any] = {}
         self._plogger = ProviderLogger(
             get_provider_logger(type(self).__module__),
             self._request_log_metadata,
@@ -225,6 +236,24 @@ class BaseProvider(ABC):
             balance_units=self._manifest.balance_units,
             reservation_target_selection=self._manifest.reservation_target_selection,
         )
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Return the most recent provider responses, for a diagnostics download.
+
+        The content follows the provider's own API and may change in any
+        release: pass it on unchanged and never read fields from it. Requests
+        and responses keep their structure; values are kept only below fields
+        the provider marks as safe, all other values are replaced by their type
+        (and length for text). Paths lose their query and identifiers. Failed
+        requests carry the error type and ``error_code``. ``summary`` holds what
+        the provider derived from the responses, such as how it found the paid
+        hours. No network request is made.
+        """
+        return {
+            "provider_id": self.provider_id,
+            "summary": copy.deepcopy(self._diagnostics_summary),
+            "responses": self._responses.snapshot(),
+        }
 
     def _normalize_license_plate(self, plate: str) -> str:
         return normalize_license_plate(plate)
@@ -421,13 +450,20 @@ class BaseProvider(ABC):
                 merged_kwargs.setdefault("ssl", True)
                 merged_kwargs["timeout"] = timeout
                 async with self._session.request(method, url, **merged_kwargs) as response:
-                    return await response_handler(response, attempt, attempts)
+                    try:
+                        data = await response_handler(response, attempt, attempts)
+                    except PyCityVisitorParkingError as exc:
+                        self._record_response(method, url, request_kwargs, response, error=exc)
+                        raise
+                    self._record_response(method, url, request_kwargs, response, data=data)
+                    return data
             except self._RetryRequest:
                 if attempt >= attempts - 1:
                     raise ProviderError("Request failed.") from None
                 continue
             except (aiohttp.ClientError, TimeoutError) as exc:
                 last_error = exc
+                self._record_response(method, url, request_kwargs, None, error=exc)
                 # Transient transport failures are recovered by the caller; keep them quiet.
                 self._plogger.debug_block("network error", {"error": exc.__class__.__name__})
                 if attempt >= attempts - 1:
@@ -435,6 +471,39 @@ class BaseProvider(ABC):
         if last_error is not None:
             raise _network_error(last_error) from last_error
         raise ProviderError("Request failed.")
+
+    def _record_response(
+        self,
+        method: str,
+        url: str,
+        request_kwargs: Mapping[str, Any],
+        response: aiohttp.ClientResponse | None,
+        *,
+        data: Any = None,
+        error: Exception | None = None,
+    ) -> None:
+        """Record a response, or the error that replaced it, for ``diagnostics()``.
+
+        The sanitized entry is also logged at debug level, so Home Assistant's
+        debug log shows it when the entry failed to set up and offers no
+        diagnostics download.
+        """
+        request = request_kwargs.get("json")
+        if request is None and isinstance(request_kwargs.get("data"), Mapping):
+            request = request_kwargs["data"]
+        error_code = getattr(error, "error_code", None)
+        entry = self._responses.record(
+            at=self._now(),
+            method=method,
+            url=url,
+            status=response.status if response is not None else None,
+            content_type=response.headers.get("Content-Type") if response is not None else None,
+            request=request,
+            response=data,
+            error=type(error).__name__ if error is not None else None,
+            error_code=str(error_code) if error_code is not None else None,
+        )
+        self._plogger.debug("diagnostics entry %s", entry)
 
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
         url = self._build_url(path)

@@ -212,6 +212,41 @@ mask plates when logging (avoid full values in logs).
 `BaseProvider.request_context_name` returns the municipality/context label set via
 `set_request_context()` (`None` when unset).
 
+## Diagnostics
+
+`BaseProvider.diagnostics()` returns the latest 20 requests made through
+`_request_with_retries` (all `_request_json`/`_request_text` calls), for a
+diagnostics download. Each response is sanitized when it is recorded: paths lose
+their query and identifier segments, and every value is replaced by its type
+(and length for text) unless it lies below a key in the provider's
+`_DIAGNOSTICS_SAFE_KEYS`. `None` and booleans stay; lists keep three items, or
+31 below a safe key so a whole schedule stays readable.
+
+Declare the response fields that help debugging and hold no credentials, tokens
+or personal data, such as paid-hours schedules, zone names and balances:
+
+```python
+class Provider(BaseProvider):
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"zone_validity", "debit_minutes"})
+```
+
+A safe key exposes everything below it, so never list a key whose subtree can
+contain a license plate, name, address, token or identifier. Without safe keys,
+diagnostics still show the structure of every response.
+
+Each entry also carries the response's media type (`content_type`), and a
+failed request its error type and `error_code`. Facts the provider derives
+from responses, such as how many sessions carried a schedule, go into
+`self._diagnostics_summary`, which `diagnostics()` returns as `summary`. Put
+only counts, enums and other values without personal data there; it is not
+sanitized.
+
+Every entry is also logged at debug level as `diagnostics entry {...}`. Home
+Assistant offers a diagnostics download only for a loaded config entry, so for
+an entry that failed to set up, its debug log is where these entries show up.
+A request that does not go through `_request_with_retries` (such as DVS
+Portal's XSRF bootstrap) records itself with `_record_response()`.
+
 ## Documentation and changelog
 
 Each provider must include:

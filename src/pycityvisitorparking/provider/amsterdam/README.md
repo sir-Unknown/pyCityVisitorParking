@@ -93,9 +93,10 @@ provider exposes the machine as a reservation target with
 - `Permit.id` is the `client_product_id`. The login `username` (meldcode) is a
   credential and is never used as an id.
 - `Permit.balances` holds `ssp.main_account.time_balance` (seconds, reported in
-  whole minutes as `MINUTE`), then `money_balance` (cents, reported in euros as
-  `EURO`). A permit can have both: hours plus money for the reduced parking
-  fee. Each balance that is present is reported, `0` included.
+  whole minutes as `MINUTE`, with `ssp.time_balance_expires_at` as
+  `expires_at`), then `money_balance` (cents, reported in euros as `EURO`). A
+  permit can have both: hours plus money for the reduced parking fee. Each
+  balance that is present is reported, `0` included.
 - `Permit.paid_hours` comes from `time_frame_data` in the session list. The
   portal shows this field as a session's time window ("Tijdsvenster"): the
   paid parking hours of the session's zone. It is a weekly schedule (index 0
@@ -122,9 +123,10 @@ provider exposes the machine as a reservation target with
   missing data, not just free parking; do not use it alone to automatically
   end reservations.
 - `diagnostics()` shows the values of `time_frame_data`, `zone_description`,
-  `machine_number`, `favorite_machine_number`, `time_balance`, `money_balance`
-  and session `status`; every other value, including license plates, zone ids
-  and session times, only by type. Its `summary.paid_hours` holds, per parking
+  `machine_number`, `favorite_machine_number`, `time_balance`,
+  `time_balance_expires_at`, `money_balance` and session `status`; every other
+  value, including license plates, zone ids and session times, only by type.
+  Its `summary.paid_hours` holds, per parking
   machine (`any` without zone selection), the counts from the debug log above,
   `source` (`machine`, `zone` or none), the list position (0 is newest) and
   status of the session the schedule was taken from, the weekly schedule summary
@@ -150,7 +152,8 @@ Mapping table (based on `amsterdam.json` sample):
   - `response.data[].id` or `response.data[].client_product_id` -> fallback source for `client_product_id`.
 - `client_product` (`/api/v1/client_product/{client_product_id}`)
   - `client_product_id` -> `Permit.id`.
-  - `ssp.main_account.time_balance`/`money_balance` -> `Permit.balances`.
+  - `ssp.main_account.time_balance`/`money_balance` -> `Permit.balances`;
+    `ssp.time_balance_expires_at` -> the time balance's `expires_at`.
   - `config.can_select_zone` -> whether a parking machine is sent.
   - `ssp.favorite_machine_number` -> default `machine_number` for `start_reservation`.
   - `validity.started_at` -> earliest reservation start.

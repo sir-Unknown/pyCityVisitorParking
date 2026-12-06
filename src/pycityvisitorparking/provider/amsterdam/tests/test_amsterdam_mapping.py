@@ -94,6 +94,48 @@ async def test_map_permit_balances_use_portal_units(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("expires_at", "expected"),
+    [
+        ("2026-12-31T23:59:59+01:00", "2026-12-31T22:59:59Z"),
+        ("not a date", None),
+        (None, None),
+    ],
+)
+async def test_map_permit_time_balance_expiry_in_utc(
+    expires_at: str | None, expected: str | None
+) -> None:
+    async with aiohttp.ClientSession() as session:
+        provider = Provider(
+            session,
+            ProviderManifest(
+                id="amsterdam",
+                name="Amsterdam",
+                favorite_update_fields=(),
+                reservation_update_fields=("end_time",),
+                balance_units=("MINUTE", "EURO"),
+            ),
+            base_url="https://example",
+        )
+        permit = provider._map_permit(
+            {
+                "ssp": {
+                    "time_balance_expires_at": expires_at,
+                    "main_account": {"time_balance": 600, "money_balance": 100},
+                }
+            },
+            client_product_id="42",
+            paid_hours=[],
+        )
+
+    # Only the time balance expires; the money balance has no expiry.
+    assert permit.balances == [
+        Balance(10, BALANCE_UNIT_MINUTE, expected),
+        Balance(1.0, BALANCE_UNIT_EURO),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_map_reservation_normalizes_plate_and_time():
     async with aiohttp.ClientSession() as session:
         provider = Provider(

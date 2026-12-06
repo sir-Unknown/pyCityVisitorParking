@@ -73,9 +73,9 @@ _PAID_HOURS_DAYS = 14
 class Provider(BaseProvider):
     """Provider for Amsterdam visitor parking (EGIS Parking Services)."""
 
-    # The paid parking schedule, its zone text, parking machine numbers, balances
-    # and session status hold no credentials or personal data. License plates,
-    # zone ids and session times are left out.
+    # The paid parking schedule, its zone text, parking machine numbers, balances,
+    # their expiry and session status hold no credentials or personal data.
+    # License plates, zone ids and session times are left out.
     _DIAGNOSTICS_SAFE_KEYS = frozenset(
         {
             "favorite_machine_number",
@@ -83,6 +83,7 @@ class Provider(BaseProvider):
             "money_balance",
             "status",
             "time_balance",
+            "time_balance_expires_at",
             "time_frame_data",
             "zone_description",
         }
@@ -830,20 +831,31 @@ class Provider(BaseProvider):
 
         ``time_balance`` is in seconds and ``money_balance`` in cents. A permit
         can hold both (hours plus money for the reduced parking fee); each one
-        that is present is reported, ``0`` included.
+        that is present is reported, ``0`` included. ``ssp.time_balance_expires_at``
+        is when the time balance lapses; an unreadable value leaves it unknown.
         """
         ssp = data.get("ssp")
         main_account = ssp.get("main_account") if isinstance(ssp, dict) else None
-        if not isinstance(main_account, dict):
+        if not isinstance(ssp, dict) or not isinstance(main_account, dict):
             return []
         balances: list[Balance] = []
         if main_account.get("time_balance") is not None:
             minutes = self._parse_int(main_account["time_balance"]) // 60
-            balances.append(Balance(minutes, BALANCE_UNIT_MINUTE))
+            expires_at = self._parse_optional_timestamp(ssp.get("time_balance_expires_at"))
+            balances.append(Balance(minutes, BALANCE_UNIT_MINUTE, expires_at))
         if main_account.get("money_balance") is not None:
             euros = self._parse_int(main_account["money_balance"]) / 100
             balances.append(Balance(euros, BALANCE_UNIT_EURO))
         return self._balances(*balances)
+
+    def _parse_optional_timestamp(self, value: Any) -> str | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            return self._parse_provider_timestamp(value.strip())
+        except ProviderError:
+            self._plogger.debug("balance expiry ignored: invalid timestamp")
+            return None
 
     def _parse_machine_number(self, value: str) -> int:
         """Validate a parking machine number given as ``reservation_target_id``."""

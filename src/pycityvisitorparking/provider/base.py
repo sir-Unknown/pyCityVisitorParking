@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any, Literal, Protocol, TypeVar, overload
+from typing import Any, ClassVar, Literal, Protocol, TypeVar, overload
 from urllib.parse import urlparse
 
 import aiohttp
@@ -18,12 +19,15 @@ from ..exceptions import (
     NetworkError,
     NotFoundError,
     ProviderError,
+    PyCityVisitorParkingError,
     RateLimitError,
     ServiceUnavailableError,
     ValidationError,
 )
 from ..exceptions import TimeoutError as RequestTimeoutError
 from ..models import (
+    RESERVATION_TARGET_SELECTION_FREE_INPUT,
+    Balance,
     Favorite,
     PaidHoursBlock,
     Permit,
@@ -39,6 +43,7 @@ from ..util import (
     normalize_license_plate,
     validate_reservation_times,
 )
+from .diagnostics import ResponseRecorder
 from .loader import ProviderManifest
 from .logger import ProviderLogger, get_provider_logger
 
@@ -80,6 +85,10 @@ class BaseProvider(ABC):
     class _RetryRequest(Exception):
         """Internal signal to retry a request."""
 
+    # Response fields whose values ``diagnostics()`` may show, including everything
+    # below them. Only list fields without credentials, tokens or personal data.
+    _DIAGNOSTICS_SAFE_KEYS: ClassVar[frozenset[str]] = frozenset()
+
     def __init__(
         self,
         session: _HttpSession,
@@ -101,6 +110,10 @@ class BaseProvider(ABC):
         self._request_context_name: str | None = None
         self._ha_cvp_version = "unknown"
         self._pycvp_version = PACKAGE_VERSION
+        self._responses = ResponseRecorder(self._DIAGNOSTICS_SAFE_KEYS)
+        # Provider-computed facts for diagnostics(), such as counts of what a
+        # mapping found. Only counts, enums and other non-personal values belong here.
+        self._diagnostics_summary: dict[str, Any] = {}
         self._plogger = ProviderLogger(
             get_provider_logger(type(self).__module__),
             self._request_log_metadata,
@@ -223,8 +236,26 @@ class BaseProvider(ABC):
             favorite_update_fields=self._manifest.favorite_update_fields,
             reservation_update_fields=self._manifest.reservation_update_fields,
             balance_units=self._manifest.balance_units,
-            reservation_target_selection=self._manifest.reservation_target_selection,
+            reservation_target_selection=self.reservation_target_selection,
         )
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Return the most recent provider responses, for a diagnostics download.
+
+        The content follows the provider's own API and may change in any
+        release: pass it on unchanged and never read fields from it. Requests
+        and responses keep their structure; values are kept only below fields
+        the provider marks as safe, all other values are replaced by their type
+        (and length for text). Paths lose their query and identifiers. Failed
+        requests carry the error type and ``error_code``. ``summary`` holds what
+        the provider derived from the responses, such as how it found the paid
+        hours. No network request is made.
+        """
+        return {
+            "provider_id": self.provider_id,
+            "summary": copy.deepcopy(self._diagnostics_summary),
+            "responses": self._responses.snapshot(),
+        }
 
     def _normalize_license_plate(self, plate: str) -> str:
         return normalize_license_plate(plate)
@@ -310,6 +341,26 @@ class BaseProvider(ABC):
                 raise ProviderError("Provider returned invalid paid hours data.") from exc
             normalized.append(PaidHoursBlock(start_time=start, end_time=end))
         return normalized
+
+    def _balances(self, *balances: Balance) -> list[Balance]:
+        """Return ``Permit.balances``, checked against the manifest's ``balance_units``.
+
+        Providers build ``Permit.balances`` through this helper, so a unit the
+        manifest does not declare (for example ``"EUR"`` for ``EURO``) or a second
+        balance of one unit fails loudly instead of being dropped by a caller.
+        ``None`` stays allowed: it means the provider reports no unit.
+        """
+        seen: set[str | None] = set()
+        for balance in balances:
+            if balance.unit is not None and balance.unit not in self._manifest.balance_units:
+                raise ProviderError(
+                    f"Provider returned balance unit {balance.unit!r}, "
+                    "which its manifest does not declare."
+                )
+            if balance.unit in seen:
+                raise ProviderError(f"Provider returned two balances with unit {balance.unit!r}.")
+            seen.add(balance.unit)
+        return list(balances)
 
     def _parse_int(self, value: Any) -> int:
         if value is None or isinstance(value, bool):
@@ -421,13 +472,20 @@ class BaseProvider(ABC):
                 merged_kwargs.setdefault("ssl", True)
                 merged_kwargs["timeout"] = timeout
                 async with self._session.request(method, url, **merged_kwargs) as response:
-                    return await response_handler(response, attempt, attempts)
+                    try:
+                        data = await response_handler(response, attempt, attempts)
+                    except PyCityVisitorParkingError as exc:
+                        self._record_response(method, url, request_kwargs, response, error=exc)
+                        raise
+                    self._record_response(method, url, request_kwargs, response, data=data)
+                    return data
             except self._RetryRequest:
                 if attempt >= attempts - 1:
                     raise ProviderError("Request failed.") from None
                 continue
             except (aiohttp.ClientError, TimeoutError) as exc:
                 last_error = exc
+                self._record_response(method, url, request_kwargs, None, error=exc)
                 # Transient transport failures are recovered by the caller; keep them quiet.
                 self._plogger.debug_block("network error", {"error": exc.__class__.__name__})
                 if attempt >= attempts - 1:
@@ -436,6 +494,39 @@ class BaseProvider(ABC):
             raise _network_error(last_error) from last_error
         raise ProviderError("Request failed.")
 
+    def _record_response(
+        self,
+        method: str,
+        url: str,
+        request_kwargs: Mapping[str, Any],
+        response: aiohttp.ClientResponse | None,
+        *,
+        data: Any = None,
+        error: Exception | None = None,
+    ) -> None:
+        """Record a response, or the error that replaced it, for ``diagnostics()``.
+
+        The sanitized entry is also logged at debug level, so Home Assistant's
+        debug log shows it when the entry failed to set up and offers no
+        diagnostics download.
+        """
+        request = request_kwargs.get("json")
+        if request is None and isinstance(request_kwargs.get("data"), Mapping):
+            request = request_kwargs["data"]
+        error_code = getattr(error, "error_code", None)
+        entry = self._responses.record(
+            at=self._now(),
+            method=method,
+            url=url,
+            status=response.status if response is not None else None,
+            content_type=response.headers.get("Content-Type") if response is not None else None,
+            request=request,
+            response=data,
+            error=type(error).__name__ if error is not None else None,
+            error_code=str(error_code) if error_code is not None else None,
+        )
+        self._plogger.debug("diagnostics entry %s", entry)
+
     async def _request_json(self, method: str, path: str, **kwargs: Any) -> Any:
         url = self._build_url(path)
         return await self._request(method, url, expect_json=True, **kwargs)
@@ -443,6 +534,32 @@ class BaseProvider(ABC):
     async def _request_text(self, method: str, path: str, **kwargs: Any) -> str:
         url = self._build_url(path)
         return await self._request(method, url, expect_json=False, **kwargs)
+
+    async def _get_open_data_json(self, url: str, params: Mapping[str, str]) -> Any:
+        """GET a public open data URL as JSON, without provider headers or credentials.
+
+        The request is retried, error mapped and recorded for ``diagnostics()`` like
+        provider requests.
+        """
+
+        async def handle_response(
+            response: aiohttp.ClientResponse,
+            _attempt: int,
+            _attempts: int,
+        ) -> Any:
+            self._plogger.response_status(response.status)
+            self._raise_for_status(response, method="GET", url=url)
+            try:
+                return await response.json()
+            except (aiohttp.ContentTypeError, ValueError) as exc:
+                raise await self._invalid_json_error(response) from exc
+
+        return await self._request_with_retries(
+            "GET",
+            url,
+            request_kwargs={"params": dict(params), "headers": {"Accept": "application/json"}},
+            response_handler=handle_response,
+        )
 
     async def _request(self, method: str, url: str, *, expect_json: bool, **kwargs: Any) -> Any:
         request_kwargs = dict(kwargs)
@@ -538,13 +655,16 @@ class BaseProvider(ABC):
 
     async def fetch_all(
         self,
+        reservation_target_ids: Sequence[str] = (),
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
         """Return permit, reservations, favorites, and reservation targets in one batch.
 
-        The targets are those of ``list_reservation_targets``. Providers that serve
-        these from a single HTTP response, or that would otherwise fetch the same data
-        twice, should override this method for efficiency. The default implementation
-        calls the four individual methods concurrently.
+        The targets are those of ``list_reservation_targets``, followed by each id in
+        ``reservation_target_ids`` that is not listed, resolved like
+        ``get_reservation_target`` (see ``_with_reservation_targets``). Providers that
+        serve these from a single HTTP response, or that would otherwise fetch the same
+        data twice, should override this method for efficiency. The default
+        implementation calls the four individual methods concurrently.
         """
         permit, reservations, favorites, targets = await asyncio.gather(
             self.get_permit(),
@@ -552,7 +672,45 @@ class BaseProvider(ABC):
             self.list_favorites(),
             self.list_reservation_targets(),
         )
+        targets = await self._with_reservation_targets(targets, reservation_target_ids)
         return permit, reservations, favorites, targets
+
+    async def _with_reservation_targets(
+        self,
+        targets: list[ReservationTarget],
+        reservation_target_ids: Sequence[str],
+        resolve: Callable[[str], Awaitable[ReservationTarget]] | None = None,
+    ) -> list[ReservationTarget]:
+        """Return ``targets`` followed by the requested ids that are not listed.
+
+        Only ``free_input`` providers resolve ids outside their list; for others the
+        listed targets are complete. Ids are resolved in order with ``resolve``
+        (``get_reservation_target`` by default); an id the provider rejects with
+        ``ValidationError`` is skipped, as is one that resolves to a listed target.
+        """
+        if (
+            not reservation_target_ids
+            or self.reservation_target_selection != RESERVATION_TARGET_SELECTION_FREE_INPUT
+        ):
+            return targets
+        resolve = resolve or self.get_reservation_target
+        result = list(targets)
+        result_ids = {target.id for target in result}
+        requested: set[str] = set()
+        for target_id in reservation_target_ids:
+            if not target_id or target_id in result_ids or target_id in requested:
+                continue
+            requested.add(target_id)
+            try:
+                target = await resolve(target_id)
+            except ValidationError:
+                self._plogger.debug("requested reservation target skipped: not resolvable")
+                continue
+            # A differently written id (such as a leading zero) can name a listed target.
+            if target.id not in result_ids:
+                result_ids.add(target.id)
+                result.append(target)
+        return result
 
     @abstractmethod
     async def login(
@@ -615,6 +773,22 @@ class BaseProvider(ABC):
         target); other ids the provider can resolve are accepted as well.
         """
         return []
+
+    async def get_reservation_target(self, reservation_target_id: str) -> ReservationTarget:
+        """Return one reservation target with its paid hours.
+
+        The default looks the id up in ``list_reservation_targets``. Providers with the
+        ``free_input`` capability override it to resolve other ids too, such as a number
+        read from a parking machine. An id the provider cannot resolve raises
+        ``ValidationError``.
+        """
+        target_id = self._validate_reservation_target_id(reservation_target_id)
+        if target_id is None:
+            raise ValidationError("reservation_target_id is required.")
+        for target in await self.list_reservation_targets():
+            if target.id == target_id:
+                return target
+        raise ValidationError("reservation_target_id is not a target of the permit.")
 
     @abstractmethod
     async def update_reservation(

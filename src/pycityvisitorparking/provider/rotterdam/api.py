@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,6 +16,7 @@ import aiohttp
 from ...exceptions import AuthError, ErrorCode, NotFoundError, ProviderError, ValidationError
 from ...models import (
     BALANCE_UNIT_MINUTE,
+    Balance,
     Favorite,
     PaidHoursBlock,
     Permit,
@@ -87,6 +88,9 @@ def _values(values: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 class Provider(BaseProvider):
     """Provider for Rotterdam visitor parking (Mendix based portal)."""
+
+    # Runtime actions, entity names and parking-time windows of Mendix objects.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"TotTijd", "VanafTijd", "action", "objectType"})
 
     def __init__(
         self,
@@ -350,10 +354,12 @@ class Provider(BaseProvider):
 
     async def fetch_all(
         self,
+        reservation_target_ids: Sequence[str] = (),
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
         """Return permit, reservations, favorites, and targets with one permit selection.
 
         The zones are fetched once and serve both ``Permit.paid_hours`` and the targets.
+        Every zone of the permit is listed, so ``reservation_target_ids`` adds none.
         """
         authorization = await self._select_authorization()
         permit_guid = self._permit_guid(authorization)
@@ -435,11 +441,10 @@ class Provider(BaseProvider):
         targets = await self._targets(zone_objects)
         permit = Permit(
             id=self._authorization_id(authorization),
-            remaining_balance=balance,
             # DESIGN DECISION D1 (see README "Design decisions"): the permit-level windows
             # are those of the default target, the first of ``list_reservation_targets``.
             paid_hours=targets[0].paid_hours if targets else [],
-            balance_unit=BALANCE_UNIT_MINUTE,
+            balances=self._balances(Balance(balance, BALANCE_UNIT_MINUTE)),
             name=authorization.text("Omschrijving"),
         )
         return permit, targets

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -34,6 +34,9 @@ from .transport import PortalTransport
 
 class Provider(BaseProvider):
     """Provider for DVS Portal with split mapping and transport internals."""
+
+    # Paid hours, balance and zone of a permit.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"Balance", "BlockTimes", "ZoneCode"})
 
     def __init__(
         self,
@@ -376,10 +379,12 @@ class Provider(BaseProvider):
 
     async def fetch_all(
         self,
+        reservation_target_ids: Sequence[str] = (),
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
         """Return permit, reservations, and favorites with a single provider fetch.
 
-        The provider has no reservation targets, so that list is empty.
+        The provider has no reservation targets, so that list is empty and
+        ``reservation_target_ids`` adds none.
         """
         async with self._operation_guard():
             self._plogger.operation_started("fetch_all")

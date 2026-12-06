@@ -18,6 +18,7 @@ from pycityvisitorparking.exceptions import (
     ValidationError,
 )
 from pycityvisitorparking.models import (
+    Balance,
     Favorite,
     PaidHoursBlock,
     Permit,
@@ -83,7 +84,7 @@ class _DummyProvider(BaseProvider):
         return None
 
     async def get_permit(self) -> Permit:
-        return Permit(id="permit", remaining_balance=1, paid_hours=[])
+        return Permit(id="permit", paid_hours=[])
 
     async def list_reservations(self) -> list[Reservation]:
         return []
@@ -200,6 +201,37 @@ def test_filter_paid_hours_invalid() -> None:
     ]
     with pytest.raises(ProviderError):
         provider._filter_paid_hours(blocks)
+
+
+def _balance_provider() -> _DummyProvider:
+    manifest = ProviderManifest(
+        id="dummy",
+        name="Dummy",
+        favorite_update_fields=(),
+        reservation_update_fields=(),
+        balance_units=("MINUTE", "EURO"),
+    )
+    return _DummyProvider(_SequenceSession([]), manifest, base_url="https://example.com")
+
+
+def test_balances_accept_declared_units_and_none() -> None:
+    provider = _balance_provider()
+    balances = (Balance(90, "MINUTE"), Balance(5.79, "EURO"))
+    assert provider._balances(*balances) == list(balances)
+    assert provider._balances(Balance(10)) == [Balance(10)]
+
+
+@pytest.mark.parametrize(
+    "balances",
+    [
+        (Balance(5.79, "EUR"),),
+        (Balance(3, "TIMES"),),
+        (Balance(90, "MINUTE"), Balance(30, "MINUTE")),
+    ],
+)
+def test_balances_reject_undeclared_or_repeated_units(balances: tuple[Balance, ...]) -> None:
+    with pytest.raises(ProviderError):
+        _balance_provider()._balances(*balances)
 
 
 def test_mask_payload_redacts_login_and_license_plate_data() -> None:
@@ -507,6 +539,40 @@ async def test_fetch_all_default_includes_the_providers_reservation_targets() ->
     assert targets == [ReservationTarget(id="t1", name="Target 1")]
 
 
+@pytest.mark.asyncio
+async def test_fetch_all_adds_requested_targets_only_for_free_input() -> None:
+    class _ResolvingProvider(_DummyProvider):
+        async def list_reservation_targets(self) -> list[ReservationTarget]:
+            return [ReservationTarget(id="t1", name="Target 1")]
+
+        async def get_reservation_target(self, reservation_target_id: str) -> ReservationTarget:
+            if reservation_target_id == "bad":
+                raise ValidationError("unknown target")
+            # A leading zero names the same target, as a typed number can.
+            return ReservationTarget(id=reservation_target_id.lstrip("0"), name="resolved")
+
+    requested = ["t2", "bad", "t1", "0t2", "t2", ""]
+    free_input = _ResolvingProvider(
+        _SequenceSession([]),
+        _manifest(reservation_target_selection="free_input"),
+        base_url="https://example.com",
+    )
+    listed = _ResolvingProvider(
+        _SequenceSession([]),
+        _manifest(reservation_target_selection="list"),
+        base_url="https://example.com",
+    )
+
+    *_, free_input_targets = await free_input.fetch_all(reservation_target_ids=requested)
+    *_, listed_targets = await listed.fetch_all(reservation_target_ids=requested)
+
+    assert free_input_targets == [
+        ReservationTarget(id="t1", name="Target 1"),
+        ReservationTarget(id="t2", name="resolved"),
+    ]
+    assert listed_targets == [ReservationTarget(id="t1", name="Target 1")]
+
+
 def test_validate_reservation_times_require_both() -> None:
     provider = _DummyProvider(_SequenceSession([]), _manifest(), base_url="https://example.com")
     start = datetime(2024, 1, 1, 10, 0, tzinfo=UTC)
@@ -562,3 +628,137 @@ def test_info_reports_the_manifest_balance_units() -> None:
     )
     provider = _DummyProvider(_SequenceSession([]), manifest, base_url="https://e.com")
     assert provider.info.balance_units == ("MINUTE", "EURO")
+
+
+class _SafeKeysProvider(_DummyProvider):
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"paid_hours"})
+
+
+def _diagnostics_provider(results: list[object]) -> _SafeKeysProvider:
+    provider = _SafeKeysProvider(_SequenceSession(results), _manifest(), base_url="https://e.com")
+    provider._now = lambda: datetime(2030, 1, 1, 10, tzinfo=UTC)  # type: ignore[method-assign]
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
+    response = {
+        "paid_hours": [{"start": "09:00", "end": 1800}],
+        "license_plate": "AB12CD",
+        "balance": 42,
+        "active": True,
+        "items": [1, 2, 3, 4, 5],
+    }
+    provider = _diagnostics_provider(
+        [
+            _FakeResponse(
+                json_data=response, headers={"Content-Type": "application/json; charset=utf-8"}
+            )
+        ]
+    )
+
+    await provider._request_json(
+        "post",
+        "/v1/permit/12345/edit?plate=AB12CD",
+        json={"license_plate": "AB12CD", "password": "secret"},
+    )
+
+    assert provider.diagnostics() == {
+        "provider_id": "dummy",
+        "summary": {},
+        "responses": [
+            {
+                "at": "2030-01-01T10:00:00Z",
+                "method": "POST",
+                "path": "/v1/permit/{id}/edit",
+                "status": 200,
+                "content_type": "application/json",
+                "request": {"license_plate": "<str:6>", "password": "<str:6>"},
+                "response": {
+                    "paid_hours": [{"start": "09:00", "end": 1800}],
+                    "license_plate": "<str:6>",
+                    "balance": "<int>",
+                    "active": True,
+                    "items": ["<int>", "<int>", "<int>", "<2 more>"],
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_entries_are_logged_sanitized_at_debug_level(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = _diagnostics_provider([_FakeResponse(json_data={"token": "tok-123456"})])
+
+    with caplog.at_level(logging.DEBUG):
+        await provider._request_json("POST", "/login", json={"password": "pw-secret"})
+
+    [record] = [r for r in caplog.records if "diagnostics entry" in r.getMessage()]
+    assert record.levelno == logging.DEBUG
+    message = record.getMessage()
+    assert "'request': {'password': '<str:9>'}" in message
+    assert "'response': {'token': '<str:10>'}" in message
+    assert "pw-secret" not in caplog.text
+    assert "tok-123456" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
+    provider = _diagnostics_provider(
+        [
+            _FakeResponse(status=404, headers={"Content-Type": "text/html"}),
+            aiohttp.ClientConnectionError("host"),
+        ]
+    )
+
+    with pytest.raises(NotFoundError):
+        await provider._request_json("GET", "/missing")
+    with pytest.raises(NetworkError):
+        await provider._request_json("GET", "/down")
+
+    missing, down = provider.diagnostics()["responses"]
+    assert {
+        key: missing[key] for key in ("path", "status", "content_type", "error", "error_code")
+    } == {
+        "path": "/missing",
+        "status": 404,
+        "content_type": "text/html",
+        "error": "NotFoundError",
+        "error_code": "not_found",
+    }
+    # A transport failure has no response, so neither content type nor library error code.
+    assert (down["path"], down["status"], down["error"]) == ("/down", None, "ClientConnectionError")
+    assert "content_type" not in down
+    assert "error_code" not in down
+    assert "response" not in missing
+    assert "response" not in down
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_keep_the_latest_responses_as_a_copy() -> None:
+    provider = _diagnostics_provider([_FakeResponse(json_data={"n": n}) for n in range(25)])
+
+    for n in range(25):
+        await provider._request_json("GET", f"/page{n}")
+    first = provider.diagnostics()
+    first["responses"].clear()
+
+    paths = [entry["path"] for entry in provider.diagnostics()["responses"]]
+    assert paths == ["/{id}"] * 20
+    assert len(provider.diagnostics()["responses"]) == 20
+
+
+def test_diagnostics_are_empty_before_any_request() -> None:
+    provider = _diagnostics_provider([])
+    assert provider.diagnostics() == {"provider_id": "dummy", "summary": {}, "responses": []}
+
+
+def test_diagnostics_summary_is_a_copy() -> None:
+    provider = _diagnostics_provider([])
+    provider._diagnostics_summary["paid_hours"] = {"sessions": 2}
+
+    provider.diagnostics()["summary"]["paid_hours"]["sessions"] = 99
+
+    assert provider.diagnostics()["summary"] == {"paid_hours": {"sessions": 2}}

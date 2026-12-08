@@ -594,7 +594,7 @@ async def test_fetch_app_env_only_marks_success_after_both_bootstrap_steps() -> 
         await provider._transport.fetch_app_env()
 
     assert provider._state.app_env_fetched is False
-    env, html = provider.diagnostics()["responses"]
+    env, html = provider.diagnostics(detail="full")["responses"]
     assert env["path"].endswith("/app.env.js")
     assert (env["status"], env["response"]) == (404, None)
     assert (html["status"], html["response"]) == (200, None)
@@ -625,7 +625,7 @@ async def test_fetch_app_env_marks_success_after_cookie_name_and_html_success() 
         await provider._transport.fetch_app_env()
 
     assert provider._state.app_env_fetched is True
-    env, _html = provider.diagnostics()["responses"]
+    env, _html = provider.diagnostics(detail="full")["responses"]
     assert env["response"] == {"xsrf_cookie_name_found": True}
 
 
@@ -1312,7 +1312,7 @@ async def test_fetch_app_env_does_not_set_flag_on_failure(
         await provider._transport.fetch_app_env()
 
     assert not provider._transport._state.app_env_fetched
-    assert [entry["error"] for entry in provider.diagnostics()["responses"]] == [
+    assert [entry["error"] for entry in provider.diagnostics(detail="full")["responses"]] == [
         "ClientError",
         "ClientError",
     ]

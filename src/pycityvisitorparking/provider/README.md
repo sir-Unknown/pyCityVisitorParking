@@ -232,13 +232,21 @@ mask plates when logging (avoid full values in logs).
 
 ## Diagnostics
 
-`BaseProvider.diagnostics()` returns the latest 20 requests made through
+`BaseProvider.diagnostics()` shows the requests made through
 `_request_with_retries` (all `_request_json`/`_request_text` calls), for a
 diagnostics download. Each response is sanitized when it is recorded: paths lose
 their query and identifier segments, and every value is replaced by its type
 (and length for text) unless it lies below a key in the provider's
-`_DIAGNOSTICS_SAFE_KEYS`. `None` and booleans stay; lists keep three items, or
-31 below a safe key so a whole schedule stays readable.
+`_DIAGNOSTICS_SAFE_KEYS`. `None` and booleans stay; below a safe key lists keep
+31 items so a whole schedule stays readable.
+
+The default `detail="brief"` view holds one entry per request (method and
+redacted path) with `count`, `first_at` and `last_at`: `responses` holds the
+latest success of each request and `failures` the latest failure, kept
+separately so later successes never push it out. Each list keeps the 20 most
+recently seen requests, and lists outside safe keys keep one item. The
+`detail="full"` view returns the latest 20 individual requests as
+`responses`, with three list items outside safe keys.
 
 Declare the response fields that help debugging and hold no credentials, tokens
 or personal data, such as paid-hours schedules, zone names and balances:
@@ -257,11 +265,15 @@ failed request its error type and `error_code`. Facts the provider derives
 from responses, such as how many sessions carried a schedule, go into
 `self._diagnostics_summary`, which `diagnostics()` returns as `summary`. Put
 only counts, enums and other values without personal data there; it is not
-sanitized.
+sanitized. The key `requests` is reserved: the library adds it to `summary`
+with how many requests were made and failed, failures per `error_code` (or
+error type when there is none) and when a request last succeeded and failed.
+Do not use it in `_diagnostics_summary`.
 
-Every entry is also logged at debug level as `diagnostics entry {...}`. Home
-Assistant offers a diagnostics download only for a loaded config entry, so for
-an entry that failed to set up, its debug log is where these entries show up.
+Every request is also logged at debug level as `diagnostics entry {...}`, in
+the shape of the full view. Home Assistant offers a diagnostics download only
+for a loaded config entry, so for an entry that failed to set up, its debug
+log is where these entries show up.
 A request that does not go through `_request_with_retries` (such as DVS
 Portal's XSRF bootstrap) records itself with `_record_response()`.
 

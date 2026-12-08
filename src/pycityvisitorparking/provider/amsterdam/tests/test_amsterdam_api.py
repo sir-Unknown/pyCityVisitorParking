@@ -400,29 +400,29 @@ async def test_diagnostics_show_the_schedule_machine_and_summary_but_not_the_acc
 
     permit, _reservations, _favorites, _targets = await provider.fetch_all()
 
-    diagnostics = provider.diagnostics()
-    text = json.dumps(diagnostics)
-    for private in ("meldcode-123", "pin-9876", "AB12CD", LOGIN_RESPONSE["token"]):
-        assert private not in text
-    assert diagnostics["summary"] == {
-        "paid_hours": {
-            "1111": {
-                "source": "session_machine",
-                "paid_hours_blocks": len(permit.paid_hours),
-                "sources_agree": None,
-                "rdw": {"status": "not_found"},
-                "sessions": {
-                    "sessions": 2,
-                    "at_machine": 1,
-                    "with_schedule": 1,
-                    "in_zone_with_schedule": 0,
-                    "source": "machine",
-                    "used_session": {"position": 1, "status": "COMPLETED"},
-                    "schedule": (
-                        "days=[1, 1, 1, 1, 1, 1, 0] blocks=6 accepted=6 rejected=0 reasons={}"
-                    ),
-                },
-            }
+    for detail in ("brief", "full"):
+        text = json.dumps(provider.diagnostics(detail=detail))
+        for private in ("meldcode-123", "pin-9876", "AB12CD", LOGIN_RESPONSE["token"]):
+            assert private not in text
+    # The full view keeps every session item, so the one used can be inspected.
+    diagnostics = provider.diagnostics(detail="full")
+    assert diagnostics["summary"]["paid_hours"] == {
+        "1111": {
+            "source": "session_machine",
+            "paid_hours_blocks": len(permit.paid_hours),
+            "sources_agree": None,
+            "rdw": {"status": "not_found"},
+            "sessions": {
+                "sessions": 2,
+                "at_machine": 1,
+                "with_schedule": 1,
+                "in_zone_with_schedule": 0,
+                "source": "machine",
+                "used_session": {"position": 1, "status": "COMPLETED"},
+                "schedule": (
+                    "days=[1, 1, 1, 1, 1, 1, 0] blocks=6 accepted=6 rejected=0 reasons={}"
+                ),
+            },
         }
     }
     responses = {entry["path"]: entry["response"] for entry in diagnostics["responses"]}

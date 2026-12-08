@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import builtins
+import itertools
+import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import aiohttp
 import pytest
@@ -635,15 +637,28 @@ class _SafeKeysProvider(_DummyProvider):
 
 
 def _diagnostics_provider(results: list[object]) -> _SafeKeysProvider:
+    """Return a provider whose clock moves one minute per reading, from 10:00."""
     provider = _SafeKeysProvider(_SequenceSession(results), _manifest(), base_url="https://e.com")
-    provider._now = lambda: datetime(2030, 1, 1, 10, tzinfo=UTC)  # type: ignore[method-assign]
+    start = datetime(2030, 1, 1, 10, tzinfo=UTC)
+    minutes = itertools.count()
+    provider._now = lambda: start + timedelta(minutes=next(minutes))  # type: ignore[method-assign]
     return provider
+
+
+def _no_requests() -> dict[str, object]:
+    return {
+        "total": 0,
+        "failed": 0,
+        "last_success_at": None,
+        "last_failure_at": None,
+        "failed_by_error": {},
+    }
 
 
 @pytest.mark.asyncio
 async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
     response = {
-        "paid_hours": [{"start": "09:00", "end": 1800}],
+        "paid_hours": [{"start": "09:00", "end": 1800}, {"start": "19:00", "end": 2100}],
         "license_plate": "AB12CD",
         "balance": 42,
         "active": True,
@@ -663,27 +678,71 @@ async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
         json={"license_plate": "AB12CD", "password": "secret"},
     )
 
+    summary = {
+        "requests": {
+            **_no_requests(),
+            "total": 1,
+            "last_success_at": "2030-01-01T10:00:00Z",
+        }
+    }
     assert provider.diagnostics() == {
         "provider_id": "dummy",
-        "summary": {},
+        "summary": summary,
         "responses": [
             {
-                "at": "2030-01-01T10:00:00Z",
                 "method": "POST",
                 "path": "/v1/permit/{id}/edit",
+                "count": 1,
+                "first_at": "2030-01-01T10:00:00Z",
+                "last_at": "2030-01-01T10:00:00Z",
                 "status": 200,
                 "content_type": "application/json",
                 "request": {"license_plate": "<str:6>", "password": "<str:6>"},
                 "response": {
-                    "paid_hours": [{"start": "09:00", "end": 1800}],
+                    "paid_hours": response["paid_hours"],
                     "license_plate": "<str:6>",
                     "balance": "<int>",
                     "active": True,
-                    "items": ["<int>", "<int>", "<int>", "<2 more>"],
+                    "items": ["<int>", "<4 more>"],
                 },
             }
         ],
+        "failures": [],
     }
+    full = provider.diagnostics(detail="full")
+    assert full["summary"] == summary
+    [entry] = full["responses"]
+    assert (entry["at"], entry["path"]) == ("2030-01-01T10:00:00Z", "/v1/permit/{id}/edit")
+    assert entry["response"]["items"] == ["<int>", "<int>", "<int>", "<2 more>"]
+    assert entry["response"]["paid_hours"] == response["paid_hours"]
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_never_show_credentials_tokens_or_plates() -> None:
+    secrets = ("pw-secret", "tok-123456", "AB12CD", "user@example.com")
+    provider = _diagnostics_provider(
+        [
+            _FakeResponse(json_data={"token": "tok-123456", "plates": ["AB12CD", "XY99ZZ"]}),
+            _FakeResponse(status=404, json_data={"email": "user@example.com"}),
+        ]
+    )
+
+    await provider._request_json(
+        "POST", "/login?user=user@example.com", json={"password": "pw-secret"}
+    )
+    with pytest.raises(NotFoundError):
+        await provider._request_json("GET", "/reservation/AB12CD", json={"plate": "AB12CD"})
+
+    for detail in ("brief", "full"):
+        text = json.dumps(provider.diagnostics(detail=detail))
+        for secret in secrets:
+            assert secret not in text
+
+
+def test_diagnostics_reject_an_unknown_detail() -> None:
+    provider = _diagnostics_provider([])
+    with pytest.raises(ValidationError):
+        provider.diagnostics(detail="everything")  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -710,55 +769,141 @@ async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
         [
             _FakeResponse(status=404, headers={"Content-Type": "text/html"}),
             aiohttp.ClientConnectionError("host"),
+            aiohttp.ClientConnectionError("host"),
         ]
     )
 
     with pytest.raises(NotFoundError):
         await provider._request_json("GET", "/missing")
-    with pytest.raises(NetworkError):
-        await provider._request_json("GET", "/down")
+    for _ in range(2):
+        with pytest.raises(NetworkError):
+            await provider._request_json("GET", "/down")
 
-    missing, down = provider.diagnostics()["responses"]
-    assert {
-        key: missing[key] for key in ("path", "status", "content_type", "error", "error_code")
-    } == {
+    diagnostics = provider.diagnostics()
+    assert diagnostics["responses"] == []
+    missing, down = diagnostics["failures"]
+    assert missing == {
+        "method": "GET",
         "path": "/missing",
+        "count": 1,
+        "first_at": "2030-01-01T10:00:00Z",
+        "last_at": "2030-01-01T10:00:00Z",
         "status": 404,
         "content_type": "text/html",
         "error": "NotFoundError",
         "error_code": "not_found",
     }
     # A transport failure has no response, so neither content type nor library error code.
-    assert (down["path"], down["status"], down["error"]) == ("/down", None, "ClientConnectionError")
-    assert "content_type" not in down
-    assert "error_code" not in down
-    assert "response" not in missing
-    assert "response" not in down
+    assert down == {
+        "method": "GET",
+        "path": "/down",
+        "count": 2,
+        "first_at": "2030-01-01T10:01:00Z",
+        "last_at": "2030-01-01T10:02:00Z",
+        "status": None,
+        "error": "ClientConnectionError",
+    }
+    # Failures are counted per error_code, or per error type without one.
+    assert diagnostics["summary"]["requests"] == {
+        "total": 3,
+        "failed": 3,
+        "last_success_at": None,
+        "last_failure_at": "2030-01-01T10:02:00Z",
+        "failed_by_error": {"not_found": 1, "ClientConnectionError": 2},
+    }
+    assert [entry["path"] for entry in provider.diagnostics(detail="full")["responses"]] == [
+        "/missing",
+        "/down",
+        "/down",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_diagnostics_keep_the_latest_responses_as_a_copy() -> None:
+async def test_diagnostics_keep_a_failure_after_many_later_successes() -> None:
+    provider = _diagnostics_provider(
+        [_FakeResponse(status=404), *(_FakeResponse(json_data={}) for _ in range(30))]
+    )
+
+    with pytest.raises(NotFoundError):
+        await provider._request_json("GET", "/permit")
+    for n in range(30):
+        await provider._request_json("GET", "/permit" if n % 2 else "/reservations")
+
+    diagnostics = provider.diagnostics()
+    [failure] = diagnostics["failures"]
+    assert (failure["path"], failure["count"], failure["last_at"]) == (
+        "/permit",
+        1,
+        "2030-01-01T10:00:00Z",
+    )
+    # Least recently seen first.
+    assert [
+        (entry["path"], entry["count"], entry["first_at"], entry["last_at"])
+        for entry in diagnostics["responses"]
+    ] == [
+        ("/reservations", 15, "2030-01-01T10:01:00Z", "2030-01-01T10:29:00Z"),
+        ("/permit", 15, "2030-01-01T10:02:00Z", "2030-01-01T10:30:00Z"),
+    ]
+    assert diagnostics["summary"]["requests"] == {
+        "total": 31,
+        "failed": 1,
+        "last_success_at": "2030-01-01T10:30:00Z",
+        "last_failure_at": "2030-01-01T10:00:00Z",
+        "failed_by_error": {"not_found": 1},
+    }
+    # The full view only keeps the latest 20 requests, all successes by now.
+    full = provider.diagnostics(detail="full")["responses"]
+    assert len(full) == 20
+    assert all("error" not in entry for entry in full)
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_collapse_repeated_requests_and_return_copies() -> None:
     provider = _diagnostics_provider([_FakeResponse(json_data={"n": n}) for n in range(25)])
 
     for n in range(25):
         await provider._request_json("GET", f"/page{n}")
     first = provider.diagnostics()
     first["responses"].clear()
+    first["summary"]["requests"]["total"] = 0
+    provider.diagnostics(detail="full")["responses"].clear()
 
-    paths = [entry["path"] for entry in provider.diagnostics()["responses"]]
-    assert paths == ["/{id}"] * 20
-    assert len(provider.diagnostics()["responses"]) == 20
+    [entry] = provider.diagnostics()["responses"]
+    assert (entry["path"], entry["count"], entry["first_at"], entry["last_at"]) == (
+        "/{id}",
+        25,
+        "2030-01-01T10:00:00Z",
+        "2030-01-01T10:24:00Z",
+    )
+    assert provider.diagnostics()["summary"]["requests"]["total"] == 25
+    full = provider.diagnostics(detail="full")["responses"]
+    assert [entry["path"] for entry in full] == ["/{id}"] * 20
+    assert full[0]["at"] == "2030-01-01T10:05:00Z"
 
 
 def test_diagnostics_are_empty_before_any_request() -> None:
     provider = _diagnostics_provider([])
-    assert provider.diagnostics() == {"provider_id": "dummy", "summary": {}, "responses": []}
+    assert provider.diagnostics() == {
+        "provider_id": "dummy",
+        "summary": {"requests": _no_requests()},
+        "responses": [],
+        "failures": [],
+    }
+    assert provider.diagnostics(detail="full") == {
+        "provider_id": "dummy",
+        "summary": {"requests": _no_requests()},
+        "responses": [],
+    }
 
 
-def test_diagnostics_summary_is_a_copy() -> None:
+def test_diagnostics_summary_merges_the_provider_summary_as_a_copy() -> None:
     provider = _diagnostics_provider([])
     provider._diagnostics_summary["paid_hours"] = {"sessions": 2}
 
     provider.diagnostics()["summary"]["paid_hours"]["sessions"] = 99
 
-    assert provider.diagnostics()["summary"] == {"paid_hours": {"sessions": 2}}
+    assert provider.diagnostics()["summary"] == {
+        "paid_hours": {"sessions": 2},
+        "requests": _no_requests(),
+    }
+    assert provider._diagnostics_summary == {"paid_hours": {"sessions": 2}}

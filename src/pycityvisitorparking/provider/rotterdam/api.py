@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -354,10 +354,12 @@ class Provider(BaseProvider):
 
     async def fetch_all(
         self,
+        reservation_target_ids: Sequence[str] = (),
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
         """Return permit, reservations, favorites, and targets with one permit selection.
 
         The zones are fetched once and serve both ``Permit.paid_hours`` and the targets.
+        Every zone of the permit is listed, so ``reservation_target_ids`` adds none.
         """
         authorization = await self._select_authorization()
         permit_guid = self._permit_guid(authorization)

@@ -45,6 +45,9 @@ class Balance:
     amount: float
     # One of the BALANCE_UNIT_* values; None when the provider reports no unit.
     unit: str | None = None
+    # UTC ISO 8601 timestamp at which the remaining amount lapses; None when the
+    # provider reports none.
+    expires_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

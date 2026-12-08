@@ -248,3 +248,81 @@ async def test_known_area_without_basic_regulation_has_no_paid_time(
     assert lookup.status == "ok"
     assert lookup.area is not None
     assert lookup.area.frames == ()
+
+
+@pytest.mark.parametrize(
+    "old_end",
+    [
+        # The old registration ends when the new one starts.
+        "20310101",
+        # The old registration stays open; the newer one takes over when it starts.
+        "29991231",
+    ],
+)
+async def test_future_registration_applies_from_its_own_date(old_end: str) -> None:
+    """A machine moving to another area in 2031 keeps today's area until then."""
+    days = ("MAANDAG", "DINSDAG", "WOENSDAG", "DONDERDAG", "VRIJDAG", "ZATERDAG", "ZONDAG")
+    rows = {
+        **ROWS,
+        SELLING_POINTS: [
+            {
+                "sellingpointid": "18773",
+                "areaid": "T14C",
+                "startdatesellingpoint": "20060404",
+                "enddatesellingpoint": old_end,
+            },
+            {
+                "sellingpointid": "18773",
+                "areaid": "T99X",
+                "startdatesellingpoint": "20310101",
+                "enddatesellingpoint": "29991231",
+            },
+        ],
+        AREA_REGULATIONS: [
+            *ROWS[AREA_REGULATIONS],
+            {
+                "areaid": "T99X",
+                "regulationid": "BP99",
+                "usageid": "BETAALDP",
+                "startdatearearegulation": "20050101000000",
+                "enddatearearegulation": "29991231235959",
+            },
+        ],
+        REGULATIONS: [
+            *ROWS[REGULATIONS],
+            {
+                "regulationid": "BP99",
+                "regulationtype": "B",
+                "regulationdesc": "Basistarief ma-zo 10-24",
+                "startdateregulation": "20050101",
+                "enddateregulation": "29991231",
+            },
+        ],
+        TIME_FRAMES: [
+            *ROWS[TIME_FRAMES],
+            *(
+                {
+                    "regulationid": "BP99",
+                    "daytimeframe": day,
+                    "starttimetimeframe": "1000",
+                    "endtimetimeframe": "2400",
+                    "farecalculationcode": "TC4",
+                    "startdatetimeframe": "20250711000000",
+                    "enddatetimeframe": "29991231235959",
+                }
+                for day in days
+            ),
+        ],
+    }
+    rdw = RdwPaidParking(_OpenData(rows), "363")
+
+    await rdw.prefetch(["18773"], TODAY, NOW)
+
+    area = rdw.lookup("18773", TODAY).area
+    assert area is not None
+    assert (area.area_id, area.regulations) == ("T14C", ("Basistarief TC4 ma-za 09-19",))
+    assert area.minutes_on(TODAY) == [(540, 1140)]
+    # The last Monday in the old area, and the first one in the new area: only the
+    # newer registration's hours, also when the old one never ended.
+    assert area.minutes_on(date(2030, 12, 30)) == [(540, 1140)]
+    assert area.minutes_on(date(2031, 1, 6)) == [(600, 1440)]

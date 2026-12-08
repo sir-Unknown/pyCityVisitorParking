@@ -152,51 +152,71 @@ class RdwPaidParking:
         return Lookup("unavailable", error=self._error)
 
     async def _fetch(self, selling_point_ids: Collection[str], today: date) -> dict[str, PaidArea]:
+        """Return the paid area of each known machine.
+
+        A machine's registration in an area and an area's link to a regulation each
+        have their own validity; the time frames are clipped to both, so a future
+        registration or link applies from its own date, not today.
+        """
         manager = _literal(self.area_manager_id)
         points = await self._query(
             SELLING_POINTS,
             f"areamanagerid={manager} AND sellingpointid in({_literals(selling_point_ids)})",
         )
-        area_by_point: dict[str, tuple[date, str]] = {}
+        registrations: dict[str, list[tuple[_Period, str]]] = {}
         for row in points:
             point, area = _text(row, "sellingpointid"), _text(row, "areaid")
-            start = _valid_start(row, "startdatesellingpoint", "enddatesellingpoint", today)
-            if point and area and start is not None:
-                # Of overlapping registrations the newest one applies.
-                if point not in area_by_point or start >= area_by_point[point][0]:
-                    area_by_point[point] = (start, area)
-        if not area_by_point:
+            period = _validity(row, "startdatesellingpoint", "enddatesellingpoint", today)
+            if point and area and period is not None:
+                registrations.setdefault(point, []).append((period, area))
+        if not registrations:
             return {}
-        area_ids = sorted({area for _, area in area_by_point.values()})
+        area_ids = sorted({area for periods in registrations.values() for _, area in periods})
         links = await self._query(
             AREA_REGULATIONS,
             f"areamanagerid={manager} AND areaid in({_literals(area_ids)})"
             f" AND usageid={_literal(PAID_PARKING_USAGE)}",
         )
-        regulations_by_area: dict[str, set[str]] = {area: set() for area in area_ids}
+        links_by_area: dict[str, list[tuple[_Period, str]]] = {area: [] for area in area_ids}
         for row in links:
             area, regulation = _text(row, "areaid"), _text(row, "regulationid")
-            if (
-                area in regulations_by_area
-                and regulation
-                and _valid_start(row, "startdatearearegulation", "enddatearearegulation", today)
-                is not None
-            ):
-                regulations_by_area[area].add(regulation)
+            period = _validity(row, "startdatearearegulation", "enddatearearegulation", today)
+            if area in links_by_area and regulation and period is not None:
+                links_by_area[area].append((period, regulation))
         descriptions, frames_by_regulation = await self._basic_regulations(
-            manager, sorted(set[str]().union(*regulations_by_area.values())), today
+            manager,
+            sorted({regulation for links in links_by_area.values() for _, regulation in links}),
+            today,
         )
         areas: dict[str, PaidArea] = {}
-        for point, (_, area) in area_by_point.items():
-            regulations = sorted(regulations_by_area[area] & descriptions.keys())
+        for point, found in registrations.items():
+            periods = _by_precedence(found)
+            if not periods:
+                continue
+            frames: list[TimeFrame] = []
+            for point_period, area in periods:
+                for link_period, regulation in links_by_area[area]:
+                    for frame in frames_by_regulation.get(regulation, ()):
+                        clipped = _clip(frame, point_period, link_period)
+                        if clipped is not None:
+                            frames.append(clipped)
+            # The area and regulations that apply today, else the next ones.
+            current_period, current_area = min(
+                periods, key=lambda item: (not _covers(item[0], today), item[0][0])
+            )
+            regulations = sorted(
+                {
+                    regulation
+                    for period, regulation in links_by_area[current_area]
+                    if regulation in descriptions
+                    and _overlaps(period, current_period)
+                    and (_covers(period, today) or not _covers(current_period, today))
+                }
+            )
             areas[point] = PaidArea(
-                area_id=area,
+                area_id=current_area,
                 regulations=tuple(descriptions[regulation] for regulation in regulations),
-                frames=tuple(
-                    frame
-                    for regulation in regulations
-                    for frame in frames_by_regulation[regulation]
-                ),
+                frames=tuple(frames),
             )
         return areas
 
@@ -288,8 +308,12 @@ def _date(value: Any) -> date | None:
         return None
 
 
-def _valid_start(row: Mapping[str, Any], start_key: str, end_key: str, today: date) -> date | None:
-    """Return the start of a row that is valid today or later, else None.
+# A validity period: start, and exclusive end (None when open-ended).
+_Period = tuple[date, date | None]
+
+
+def _validity(row: Mapping[str, Any], start_key: str, end_key: str, today: date) -> _Period | None:
+    """Return the validity of a row that applies today or later, else None.
 
     Rows that start in the future are kept: their own dates decide when they apply.
     """
@@ -299,7 +323,52 @@ def _valid_start(row: Mapping[str, Any], start_key: str, end_key: str, today: da
     end = _date(row.get(end_key))
     if end is not None and end <= today:
         return None
-    return start
+    return start, end
+
+
+def _valid_start(row: Mapping[str, Any], start_key: str, end_key: str, today: date) -> date | None:
+    """Return the start of a row that is valid today or later, else None."""
+    period = _validity(row, start_key, end_key, today)
+    return period[0] if period is not None else None
+
+
+def _covers(period: _Period, day: date) -> bool:
+    start, end = period
+    return start <= day and (end is None or day < end)
+
+
+def _overlaps(first: _Period, second: _Period) -> bool:
+    return (first[1] is None or second[0] < first[1]) and (
+        second[1] is None or first[0] < second[1]
+    )
+
+
+def _clip(frame: TimeFrame, *periods: _Period) -> TimeFrame | None:
+    """Return ``frame`` limited to every period, or None when nothing is left."""
+    valid_from = max([frame.valid_from, *(start for start, _ in periods)])
+    ends = [end for end in (frame.valid_until, *(end for _, end in periods)) if end is not None]
+    valid_until = min(ends) if ends else None
+    if valid_until is not None and valid_until <= valid_from:
+        return None
+    return TimeFrame(frame.weekday, frame.start_minute, frame.end_minute, valid_from, valid_until)
+
+
+def _by_precedence(registrations: list[tuple[_Period, str]]) -> list[tuple[_Period, str]]:
+    """Return registrations that do not overlap: a newer one ends the one before it.
+
+    Each registration applies from its start until the next newer registration
+    starts, or its own end when that comes first. Of registrations with the same
+    start, the last one listed applies.
+    """
+    ordered = sorted(registrations, key=lambda item: item[0][0])
+    result: list[tuple[_Period, str]] = []
+    for index, ((start, end), area) in enumerate(ordered):
+        if index + 1 < len(ordered):
+            next_start = ordered[index + 1][0][0]
+            end = next_start if end is None else min(end, next_start)
+        if end is None or start < end:
+            result.append(((start, end), area))
+    return result
 
 
 def _time_frame(row: Mapping[str, Any]) -> TimeFrame | None:

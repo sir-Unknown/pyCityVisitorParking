@@ -189,7 +189,10 @@ class RdwPaidParking:
             today,
         )
         areas: dict[str, PaidArea] = {}
-        for point, periods in registrations.items():
+        for point, found in registrations.items():
+            periods = _by_precedence(found)
+            if not periods:
+                continue
             frames: list[TimeFrame] = []
             for point_period, area in periods:
                 for link_period, regulation in links_by_area[area]:
@@ -348,6 +351,24 @@ def _clip(frame: TimeFrame, *periods: _Period) -> TimeFrame | None:
     if valid_until is not None and valid_until <= valid_from:
         return None
     return TimeFrame(frame.weekday, frame.start_minute, frame.end_minute, valid_from, valid_until)
+
+
+def _by_precedence(registrations: list[tuple[_Period, str]]) -> list[tuple[_Period, str]]:
+    """Return registrations that do not overlap: a newer one ends the one before it.
+
+    Each registration applies from its start until the next newer registration
+    starts, or its own end when that comes first. Of registrations with the same
+    start, the last one listed applies.
+    """
+    ordered = sorted(registrations, key=lambda item: item[0][0])
+    result: list[tuple[_Period, str]] = []
+    for index, ((start, end), area) in enumerate(ordered):
+        if index + 1 < len(ordered):
+            next_start = ordered[index + 1][0][0]
+            end = next_start if end is None else min(end, next_start)
+        if end is None or start < end:
+            result.append(((start, end), area))
+    return result
 
 
 def _time_frame(row: Mapping[str, Any]) -> TimeFrame | None:

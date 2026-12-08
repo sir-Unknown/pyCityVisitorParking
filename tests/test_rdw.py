@@ -250,7 +250,16 @@ async def test_known_area_without_basic_regulation_has_no_paid_time(
     assert lookup.area.frames == ()
 
 
-async def test_future_registration_applies_from_its_own_date() -> None:
+@pytest.mark.parametrize(
+    "old_end",
+    [
+        # The old registration ends when the new one starts.
+        "20310101",
+        # The old registration stays open; the newer one takes over when it starts.
+        "29991231",
+    ],
+)
+async def test_future_registration_applies_from_its_own_date(old_end: str) -> None:
     """A machine moving to another area in 2031 keeps today's area until then."""
     days = ("MAANDAG", "DINSDAG", "WOENSDAG", "DONDERDAG", "VRIJDAG", "ZATERDAG", "ZONDAG")
     rows = {
@@ -260,7 +269,7 @@ async def test_future_registration_applies_from_its_own_date() -> None:
                 "sellingpointid": "18773",
                 "areaid": "T14C",
                 "startdatesellingpoint": "20060404",
-                "enddatesellingpoint": "20310101",
+                "enddatesellingpoint": old_end,
             },
             {
                 "sellingpointid": "18773",
@@ -313,6 +322,7 @@ async def test_future_registration_applies_from_its_own_date() -> None:
     assert area is not None
     assert (area.area_id, area.regulations) == ("T14C", ("Basistarief TC4 ma-za 09-19",))
     assert area.minutes_on(TODAY) == [(540, 1140)]
-    # The last Monday in the old area, and the first one in the new area.
+    # The last Monday in the old area, and the first one in the new area: only the
+    # newer registration's hours, also when the old one never ended.
     assert area.minutes_on(date(2030, 12, 30)) == [(540, 1140)]
     assert area.minutes_on(date(2031, 1, 6)) == [(600, 1440)]

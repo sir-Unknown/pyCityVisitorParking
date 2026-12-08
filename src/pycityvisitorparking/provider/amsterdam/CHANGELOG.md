@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix: when RDW registers a parking machine in another area from a future date, the current area's paid hours apply until that date, and the new area's from then on.
+
 ## 0.7.1
 
 - Initial Amsterdam provider implementation.

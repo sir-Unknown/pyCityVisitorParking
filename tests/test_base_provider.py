@@ -594,3 +594,137 @@ def test_info_reports_the_manifest_balance_units() -> None:
     )
     provider = _DummyProvider(_SequenceSession([]), manifest, base_url="https://e.com")
     assert provider.info.balance_units == ("MINUTE", "EURO")
+
+
+class _SafeKeysProvider(_DummyProvider):
+    _DIAGNOSTICS_SAFE_KEYS = frozenset({"paid_hours"})
+
+
+def _diagnostics_provider(results: list[object]) -> _SafeKeysProvider:
+    provider = _SafeKeysProvider(_SequenceSession(results), _manifest(), base_url="https://e.com")
+    provider._now = lambda: datetime(2030, 1, 1, 10, tzinfo=UTC)  # type: ignore[method-assign]
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_keep_structure_and_safe_values_only() -> None:
+    response = {
+        "paid_hours": [{"start": "09:00", "end": 1800}],
+        "license_plate": "AB12CD",
+        "balance": 42,
+        "active": True,
+        "items": [1, 2, 3, 4, 5],
+    }
+    provider = _diagnostics_provider(
+        [
+            _FakeResponse(
+                json_data=response, headers={"Content-Type": "application/json; charset=utf-8"}
+            )
+        ]
+    )
+
+    await provider._request_json(
+        "post",
+        "/v1/permit/12345/edit?plate=AB12CD",
+        json={"license_plate": "AB12CD", "password": "secret"},
+    )
+
+    assert provider.diagnostics() == {
+        "provider_id": "dummy",
+        "summary": {},
+        "responses": [
+            {
+                "at": "2030-01-01T10:00:00Z",
+                "method": "POST",
+                "path": "/v1/permit/{id}/edit",
+                "status": 200,
+                "content_type": "application/json",
+                "request": {"license_plate": "<str:6>", "password": "<str:6>"},
+                "response": {
+                    "paid_hours": [{"start": "09:00", "end": 1800}],
+                    "license_plate": "<str:6>",
+                    "balance": "<int>",
+                    "active": True,
+                    "items": ["<int>", "<int>", "<int>", "<2 more>"],
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_entries_are_logged_sanitized_at_debug_level(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = _diagnostics_provider([_FakeResponse(json_data={"token": "tok-123456"})])
+
+    with caplog.at_level(logging.DEBUG):
+        await provider._request_json("POST", "/login", json={"password": "pw-secret"})
+
+    [record] = [r for r in caplog.records if "diagnostics entry" in r.getMessage()]
+    assert record.levelno == logging.DEBUG
+    message = record.getMessage()
+    assert "'request': {'password': '<str:9>'}" in message
+    assert "'response': {'token': '<str:10>'}" in message
+    assert "pw-secret" not in caplog.text
+    assert "tok-123456" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_record_failed_and_unreachable_requests() -> None:
+    provider = _diagnostics_provider(
+        [
+            _FakeResponse(status=404, headers={"Content-Type": "text/html"}),
+            aiohttp.ClientConnectionError("host"),
+        ]
+    )
+
+    with pytest.raises(NotFoundError):
+        await provider._request_json("GET", "/missing")
+    with pytest.raises(NetworkError):
+        await provider._request_json("GET", "/down")
+
+    missing, down = provider.diagnostics()["responses"]
+    assert {
+        key: missing[key] for key in ("path", "status", "content_type", "error", "error_code")
+    } == {
+        "path": "/missing",
+        "status": 404,
+        "content_type": "text/html",
+        "error": "NotFoundError",
+        "error_code": "not_found",
+    }
+    # A transport failure has no response, so neither content type nor library error code.
+    assert (down["path"], down["status"], down["error"]) == ("/down", None, "ClientConnectionError")
+    assert "content_type" not in down
+    assert "error_code" not in down
+    assert "response" not in missing
+    assert "response" not in down
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_keep_the_latest_responses_as_a_copy() -> None:
+    provider = _diagnostics_provider([_FakeResponse(json_data={"n": n}) for n in range(25)])
+
+    for n in range(25):
+        await provider._request_json("GET", f"/page{n}")
+    first = provider.diagnostics()
+    first["responses"].clear()
+
+    paths = [entry["path"] for entry in provider.diagnostics()["responses"]]
+    assert paths == ["/{id}"] * 20
+    assert len(provider.diagnostics()["responses"]) == 20
+
+
+def test_diagnostics_are_empty_before_any_request() -> None:
+    provider = _diagnostics_provider([])
+    assert provider.diagnostics() == {"provider_id": "dummy", "summary": {}, "responses": []}
+
+
+def test_diagnostics_summary_is_a_copy() -> None:
+    provider = _diagnostics_provider([])
+    provider._diagnostics_summary["paid_hours"] = {"sessions": 2}
+
+    provider.diagnostics()["summary"]["paid_hours"]["sessions"] = 99
+
+    assert provider.diagnostics()["summary"] == {"paid_hours": {"sessions": 2}}

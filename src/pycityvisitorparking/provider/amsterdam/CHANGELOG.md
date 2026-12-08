@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.1
+
 - Initial Amsterdam provider implementation.
 - Expose the parking machine as a `free_input` reservation target: the permit's default machine is listed, any other machine number is resolved to its zone through `paid_parking_zone/get_by_machine_number`, and `Reservation.reservation_target_id` carries the session's machine.
 - Document that credentials are the portal's meldcode and pincode.
@@ -28,3 +30,4 @@
 - The paid parking schedule belongs to the zone: a machine without sessions of its own takes the schedule of the newest session in the same zone (`zone_description`), whose zone it learns from the machine lookup. `ReservationTarget.description` is the machine's zone name. `fetch_all(reservation_target_ids=[...])` resolves requested machines from the same session list and looks up each machine's zone once per login.
 - The time balance reports `ssp.time_balance_expires_at` as `Balance.expires_at`; diagnostics show that value.
 - Paid hours come first from the national parking register as published by RDW (Open Data Parkeren): the parking machine's area and its basic paid parking regulation, with each time frame applied within its validity dates. The session schedule remains the fallback when the open data does not know the machine or cannot be reached. The open data is read without credentials once per day for all machines together, and after a failure not for an hour. `summary.paid_hours` now holds the `source` used, the open data and session results, and `sources_agree`.
+

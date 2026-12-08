@@ -236,34 +236,49 @@ def test_balances_reject_undeclared_or_repeated_units(balances: tuple[Balance, .
         _balance_provider()._balances(*balances)
 
 
-def test_mask_payload_redacts_login_and_license_plate_data() -> None:
-    provider = _DummyProvider(_SequenceSession([]), _manifest(), base_url="https://example.com")
-
-    masked = provider._plogger.mask_payload(
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # DVS Portal style.
         {
             "identifier": "123456",
             "password": "secret",
             "permitMediaCode": "CARD-1",
-            "LicensePlate": {
-                "Value": "AB12CD",
-                "DisplayValue": "AB-12-CD",
-                "Name": "Visitor",
-            },
+            "LicensePlate": {"Value": "AB12CD", "DisplayValue": "AB-12-CD", "Name": "Visitor"},
             "licensePlate": "XY99ZZ",
-        }
+            "name": "Visitor",
+        },
+        # The Hague and Amsterdam style: lower-case and provider-native field names.
+        {"name": "Visitor", "license_plate": "AB12CD"},
+        {"vrn": "AB12CD", "description": "Visitor", "client_product_id": 4242},
+    ],
+)
+def test_mask_payload_logs_no_value_of_any_field_name(payload: dict[str, object]) -> None:
+    """A request payload in the log keeps its structure but none of its values."""
+    provider = _DummyProvider(_SequenceSession([]), _manifest(), base_url="https://example.com")
+
+    masked = provider._plogger.mask_payload(payload)
+
+    assert masked.keys() == payload.keys()
+    for secret in ("123456", "secret", "CARD-1", "AB12CD", "AB-12-CD", "XY99ZZ", "Visitor", "4242"):
+        assert secret not in repr(masked)
+
+
+@pytest.mark.asyncio
+async def test_failed_request_logs_no_payload_value(caplog: pytest.LogCaptureFixture) -> None:
+    """An unexpected failure is logged at warning level, still without payload values."""
+    provider = _DummyProvider(
+        _SequenceSession([_FakeResponse(status=500)]), _manifest(), base_url="https://example.com"
     )
 
-    assert masked == {
-        "identifier": "***",
-        "password": "***",
-        "permitMediaCode": "***",
-        "LicensePlate": {
-            "Value": "***",
-            "DisplayValue": "***",
-            "Name": "***",
-        },
-        "licensePlate": "***",
-    }
+    with caplog.at_level(logging.DEBUG), pytest.raises(ProviderError):
+        await provider._request_json(
+            "POST", "/favorite", json={"name": "Visitor", "license_plate": "AB12CD"}
+        )
+
+    assert any(record.levelno == logging.WARNING for record in caplog.records)
+    assert "AB12CD" not in caplog.text
+    assert "Visitor" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Breaking: the balance is reported in `Permit.balances` as one `MINUTE` balance instead of `remaining_balance` and `balance_unit`; the amount is unchanged.
 - `diagnostics()` shows runtime `action` names, `objectType` and the `VanafTijd`/`TotTijd` parking-time windows; all other values only by type.
 
 ## 0.6.1

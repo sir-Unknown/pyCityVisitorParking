@@ -539,6 +539,40 @@ async def test_fetch_all_default_includes_the_providers_reservation_targets() ->
     assert targets == [ReservationTarget(id="t1", name="Target 1")]
 
 
+@pytest.mark.asyncio
+async def test_fetch_all_adds_requested_targets_only_for_free_input() -> None:
+    class _ResolvingProvider(_DummyProvider):
+        async def list_reservation_targets(self) -> list[ReservationTarget]:
+            return [ReservationTarget(id="t1", name="Target 1")]
+
+        async def get_reservation_target(self, reservation_target_id: str) -> ReservationTarget:
+            if reservation_target_id == "bad":
+                raise ValidationError("unknown target")
+            # A leading zero names the same target, as a typed number can.
+            return ReservationTarget(id=reservation_target_id.lstrip("0"), name="resolved")
+
+    requested = ["t2", "bad", "t1", "0t2", "t2", ""]
+    free_input = _ResolvingProvider(
+        _SequenceSession([]),
+        _manifest(reservation_target_selection="free_input"),
+        base_url="https://example.com",
+    )
+    listed = _ResolvingProvider(
+        _SequenceSession([]),
+        _manifest(reservation_target_selection="list"),
+        base_url="https://example.com",
+    )
+
+    *_, free_input_targets = await free_input.fetch_all(reservation_target_ids=requested)
+    *_, listed_targets = await listed.fetch_all(reservation_target_ids=requested)
+
+    assert free_input_targets == [
+        ReservationTarget(id="t1", name="Target 1"),
+        ReservationTarget(id="t2", name="resolved"),
+    ]
+    assert listed_targets == [ReservationTarget(id="t1", name="Target 1")]
+
+
 def test_validate_reservation_times_require_both() -> None:
     provider = _DummyProvider(_SequenceSession([]), _manifest(), base_url="https://example.com")
     start = datetime(2024, 1, 1, 10, 0, tzinfo=UTC)

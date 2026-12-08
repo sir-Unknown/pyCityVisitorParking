@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json as _json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -313,10 +313,12 @@ class Provider(BaseProvider):
 
     async def fetch_all(
         self,
+        reservation_target_ids: Sequence[str] = (),
     ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
         """Return permit, reservations, and favorites with two parallel provider fetches.
 
-        The provider has no reservation targets, so that list is empty.
+        The provider has no reservation targets, so that list is empty and
+        ``reservation_target_ids`` adds none.
         """
         self._plogger.operation_started("fetch_all")
         await self._ensure_authenticated()

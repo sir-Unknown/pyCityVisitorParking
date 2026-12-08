@@ -127,6 +127,15 @@ Use `normalize_license_plate()` from `pycityvisitorparking.util`.
 Filter out free windows. Use
 `filter_paid_hours()` from `pycityvisitorparking.util`.
 
+When the provider's own API has no (or too coarse) paid hours, the municipality's
+registration in the national parking register can be read from RDW Open Data
+Parkeren with `RdwPaidParking` from `pycityvisitorparking.provider.rdw`: it maps
+parking machines to their area's basic paid parking time frames, caches them per
+day and backs off after failures. Pass it `self._get_open_data_json`, which GETs
+public JSON without the provider's headers or credentials and records the
+requests for `diagnostics()`. Prefer it only where a machine or area identifier
+links the permit to an RDW area; see the Amsterdam provider.
+
 ## Reservation validation
 
 `start_reservation()` requires both `start_time` and `end_time` as timezone-aware
@@ -171,6 +180,15 @@ login key or `start_reservation()` argument. Model it as a reservation target:
   permit has nothing to choose. Fill `ReservationTarget.paid_hours` when targets
   have their own paid hours, and keep `Permit.paid_hours` equal to the
   default target's windows.
+- With `"free_input"`, override `get_reservation_target()` to resolve an unlisted id
+  into a `ReservationTarget` with its `paid_hours`, raising `ValidationError` for an id
+  that cannot be resolved. The base implementation only looks the id up in
+  `list_reservation_targets()`. Listing the targets of open reservations as well lets
+  callers show their paid hours.
+- A provider that overrides `fetch_all()` accepts `reservation_target_ids` and passes
+  its listed targets through `self._with_reservation_targets(targets,
+  reservation_target_ids, resolve)`, where `resolve` builds a target from data the
+  refresh already fetched (it defaults to `get_reservation_target()`).
 - Call `self._validate_reservation_target_id(reservation_target_id)` at the start of
   `start_reservation()`, use the default target when it is `None`, and raise
   `ValidationError` for an id the provider cannot resolve. Without the capability the

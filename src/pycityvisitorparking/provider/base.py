@@ -113,6 +113,7 @@ class BaseProvider(ABC):
         self._responses = ResponseRecorder(self._DIAGNOSTICS_SAFE_KEYS)
         # Provider-computed facts for diagnostics(), such as counts of what a
         # mapping found. Only counts, enums and other non-personal values belong here.
+        # The key ``requests`` is reserved for the library's request counts.
         self._diagnostics_summary: dict[str, Any] = {}
         self._plogger = ProviderLogger(
             get_provider_logger(type(self).__module__),
@@ -239,7 +240,7 @@ class BaseProvider(ABC):
             reservation_target_selection=self.reservation_target_selection,
         )
 
-    def diagnostics(self) -> dict[str, Any]:
+    def diagnostics(self, detail: Literal["brief", "full"] = "brief") -> dict[str, Any]:
         """Return the most recent provider responses, for a diagnostics download.
 
         The content follows the provider's own API and may change in any
@@ -247,14 +248,36 @@ class BaseProvider(ABC):
         and responses keep their structure; values are kept only below fields
         the provider marks as safe, all other values are replaced by their type
         (and length for text). Paths lose their query and identifiers. Failed
-        requests carry the error type and ``error_code``. ``summary`` holds what
-        the provider derived from the responses, such as how it found the paid
-        hours. No network request is made.
+        requests carry the error type and ``error_code``.
+
+        ``detail="brief"`` returns one entry per request (method and path) with
+        how often it was made and when first and last: ``responses`` holds the
+        latest success of each request and ``failures`` the latest failure, so
+        later successes never hide a failure. Lists outside safe fields keep
+        one item. ``detail="full"`` returns the latest 20 individual requests
+        as ``responses``, with three list items.
+
+        ``summary`` holds what the provider derived from the responses, such
+        as how it found the paid hours, and under ``requests`` how many
+        requests were made and failed (per ``error_code``, or error type when
+        there is none) and when the last one succeeded and failed. No network
+        request is made.
         """
+        if detail not in ("brief", "full"):
+            raise ValidationError("Diagnostics detail must be 'brief' or 'full'.")
+        summary = copy.deepcopy(self._diagnostics_summary)
+        summary["requests"] = self._responses.summary()
+        if detail == "full":
+            return {
+                "provider_id": self.provider_id,
+                "summary": summary,
+                "responses": self._responses.entries(),
+            }
         return {
             "provider_id": self.provider_id,
-            "summary": copy.deepcopy(self._diagnostics_summary),
-            "responses": self._responses.snapshot(),
+            "summary": summary,
+            "responses": self._responses.successes(),
+            "failures": self._responses.failures(),
         }
 
     def _normalize_license_plate(self, plate: str) -> str:

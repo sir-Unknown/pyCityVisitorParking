@@ -7,6 +7,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from .diagnostics import sanitize
+
 _PROVIDER_LOGGER_NAME = "pycityvisitorparking.provider"
 
 _MAX_LOG_BODY_CHARS = 600
@@ -66,6 +68,7 @@ class ProviderLogger:
         self,
         logger: logging.Logger,
         get_metadata: Callable[[], tuple[str, str, str, str]],
+        payload_safe_keys: frozenset[str] = frozenset(),
     ) -> None:
         """Initialise with a logger and a metadata callback.
 
@@ -73,9 +76,13 @@ class ProviderLogger:
             logger: The :class:`logging.Logger` to emit records on.
             get_metadata: Callable that returns
                 ``(provider_id, city, ha_cvp_version, pycvp_version)``.
+            payload_safe_keys: Request payload fields whose values may be logged,
+                the provider's diagnostics safe keys; every other value is logged
+                by its type only.
         """
         self._logger = logger
         self._get_metadata = get_metadata
+        self._payload_safe_keys = payload_safe_keys
 
     # ------------------------------------------------------------------
     # Masking
@@ -99,8 +106,13 @@ class ProviderLogger:
         return value
 
     def mask_payload(self, payload: Any) -> Any:
-        """Return a masked copy of a request payload."""
-        return self.mask_value(payload)
+        """Return a request payload for logging: its structure, values only by type.
+
+        Values are kept only below the provider's safe keys, as in diagnostics, so a
+        license plate, favorite name or credential never reaches the log, whatever
+        the provider calls the field.
+        """
+        return sanitize(payload, self._payload_safe_keys)
 
     # ------------------------------------------------------------------
     # Text helpers

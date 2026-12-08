@@ -227,6 +227,12 @@ or disabled.
 Do not log credentials, tokens, or full license plates. If logging is necessary,
 mask plates when logging (avoid full values in logs).
 
+Request payloads sent through `_request_with_retries` are logged like diagnostics:
+their structure, with values only below the provider's `_DIAGNOSTICS_SAFE_KEYS`
+and every other value by type. This applies to the debug log and to the warning
+of an unexpected failure, so a provider-native field such as `vrn` or `name`
+never needs its own masking rule.
+
 `BaseProvider.request_context_name` returns the municipality/context label set via
 `set_request_context()` (`None` when unset).
 

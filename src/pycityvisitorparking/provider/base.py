@@ -118,6 +118,7 @@ class BaseProvider(ABC):
         self._plogger = ProviderLogger(
             get_provider_logger(type(self).__module__),
             self._request_log_metadata,
+            self._DIAGNOSTICS_SAFE_KEYS,
         )
         self._plogger.debug(
             "initialized base_url=%s api_uri=%s",

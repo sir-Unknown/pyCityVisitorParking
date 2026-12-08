@@ -2,13 +2,15 @@
 # using the rules defined in .github/labeler.yml. Labels are kept in sync on
 # every push to the PR branch.
 #
-# Uses pull_request_target so the labeler token has write access on PRs from
-# forks. Safe because this workflow never checks out or executes PR code.
+# Runs on pull_request, as GitHub recommends; its token can write labels only on
+# PRs from branches in this repository. PRs from forks and Dependabot get a
+# read-only token, so they are skipped: Dependabot labels its own PRs through
+# dependabot.yml, and fork PRs are labeled by hand.
 name: PR labels
 # yamllint disable-line rule:truthy
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] This workflow only applies labels and does not check out or run PR code.
+  pull_request:
     types:
       - opened
       - reopened
@@ -24,6 +26,7 @@ permissions:
 jobs:
   label:
     name: Label pull requests
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: read

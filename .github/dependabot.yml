@@ -8,6 +8,7 @@ multi-ecosystem-groups:
       timezone: "Europe/Amsterdam"
     labels:
       - "dependencies"
+    open-pull-requests-limit: 5
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -15,7 +16,6 @@ updates:
       - "*"
     cooldown:
       default-days: 7
-    open-pull-requests-limit: 5
     labels:
       - "github-actions"
     multi-ecosystem-group: "dependencies"
@@ -26,7 +26,7 @@ updates:
     cooldown:
       default-days: 7
     multi-ecosystem-group: "dependencies"
-  - package-ecosystem: "pip"
+  - package-ecosystem: "uv"
     directory: "/"
     patterns:
       - "*"
@@ -34,8 +34,7 @@ updates:
       default-days: 7
       semver-major-days: 30
       semver-minor-days: 7
-      semver-patch-days: 3
-    open-pull-requests-limit: 5
+      semver-patch-days: 7
     labels:
       - "python"
     multi-ecosystem-group: "dependencies"

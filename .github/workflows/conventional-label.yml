@@ -3,11 +3,15 @@
 # prefix in the PR title (e.g. "feat:" → enhancement, "fix:" → bugfix).
 # This replaces branch-name-based assignment of category labels so that a PR
 # touching tests/, .github/, and *.md is not placed in every changelog section.
+#
+# Runs on pull_request, as GitHub recommends; its token can write labels only on
+# PRs from branches in this repository, so PRs from forks and Dependabot are
+# skipped (Dependabot labels its own PRs through dependabot.yml).
 name: Conventional commit label
 
 # yamllint disable-line rule:truthy
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] This workflow only assigns labels and does not check out or run PR code.
+  pull_request:
     types:
       - opened
       - edited
@@ -24,6 +28,7 @@ concurrency:
 jobs:
   label:
     name: Assign category label
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: read

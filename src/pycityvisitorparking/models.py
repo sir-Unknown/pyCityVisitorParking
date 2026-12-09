@@ -22,6 +22,10 @@ class ProviderInfo:
     reservation_update_fields: tuple[str, ...]
     balance_units: tuple[str, ...] = ()
     reservation_target_selection: str | None = None
+    # True when the reservation targets only choose which paid hours apply: the
+    # target is not sent to the provider when booking, and
+    # ``Reservation.reservation_target_id`` may be None.
+    reservation_target_paid_hours_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)

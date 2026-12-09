@@ -48,7 +48,8 @@
   - `name`
   - `capabilities.favorite_update_fields`
   - `capabilities.reservation_update_fields`
-  - optional `capabilities.balance_units` and `capabilities.reservation_target_selection`
+  - optional `capabilities.balance_units`, `capabilities.reservation_target_selection` and
+    `capabilities.reservation_target_paid_hours_only`
 - Validate `manifest.json` against:
   `src/pycityvisitorparking/provider/manifest.schema.json`
 - ❌ Avoid imports or side effects when defining the manifest.

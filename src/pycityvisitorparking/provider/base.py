@@ -232,6 +232,15 @@ class BaseProvider(ABC):
         return self._manifest.reservation_target_selection
 
     @property
+    def reservation_target_paid_hours_only(self) -> bool:
+        """Whether reservation targets only choose which paid hours apply.
+
+        Such a target is not sent to the provider when booking, and
+        ``Reservation.reservation_target_id`` may be ``None``.
+        """
+        return self._manifest.reservation_target_paid_hours_only
+
+    @property
     def info(self) -> ProviderInfo:
         return ProviderInfo(
             id=self._manifest.id,
@@ -239,6 +248,7 @@ class BaseProvider(ABC):
             reservation_update_fields=self._manifest.reservation_update_fields,
             balance_units=self._manifest.balance_units,
             reservation_target_selection=self.reservation_target_selection,
+            reservation_target_paid_hours_only=self.reservation_target_paid_hours_only,
         )
 
     def diagnostics(self, detail: Literal["brief", "full"] = "brief") -> dict[str, Any]:

@@ -3,8 +3,8 @@
 Municipalities register their paid parking areas, regulations and time frames
 in the national parking register (NPR); RDW publishes them as open data. This
 module reads the paid parking schedule of parking machines ("selling points")
-of one municipality ("area manager"). It is internal to the library: providers
-turn the result into public ``paid_hours``.
+or of areas of one municipality ("area manager"). It is internal to the library:
+providers turn the result into public ``paid_hours``.
 
 A parking machine belongs to an area. The area's paid parking ("BETAALDP")
 regulations of the basic type ("B") hold weekly time frames; a frame counts as
@@ -15,10 +15,12 @@ change applies from its own date.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..exceptions import PyCityVisitorParkingError
 
@@ -44,6 +46,12 @@ WEEKDAYS: Mapping[str, int] = {
 _QUERY_LIMIT = "5000"
 # After a failed lookup, wait this long before asking again (rate limits, outages).
 FAILURE_BACKOFF = timedelta(hours=1)
+# Time frames are Dutch local time.
+LOCAL_TZ: tzinfo
+try:
+    LOCAL_TZ = ZoneInfo("Europe/Amsterdam")
+except ZoneInfoNotFoundError:  # pragma: no cover - tzdata missing
+    LOCAL_TZ = UTC
 
 FetchJson = Callable[[str, Mapping[str, str]], Awaitable[Any]]
 LookupStatus = Literal["ok", "not_found", "unavailable"]
@@ -97,6 +105,18 @@ class PaidArea:
             for offset in range(7)
         ]
 
+    def local_windows(self, first_day: date, days: int) -> list[tuple[datetime, datetime]]:
+        """Return the paid windows of ``first_day`` and the ``days`` after it, in local time."""
+        windows: list[tuple[datetime, datetime]] = []
+        for offset in range(days + 1):
+            day = first_day + timedelta(days=offset)
+            midnight = datetime.combine(day, time(), tzinfo=LOCAL_TZ)
+            windows.extend(
+                (midnight + timedelta(minutes=start), midnight + timedelta(minutes=end))
+                for start, end in self.minutes_on(day)
+            )
+        return windows
+
 
 @dataclass(frozen=True, slots=True)
 class Lookup:
@@ -106,18 +126,31 @@ class Lookup:
     error: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class AreasLookup:
+    status: LookupStatus
+    # Sorted by area id.
+    areas: tuple[PaidArea, ...] = ()
+    # Exception type of the failed lookup, for diagnostics.
+    error: str | None = None
+
+
 @dataclass(slots=True)
 class RdwPaidParking:
-    """Look up and cache the paid parking schedules of parking machines.
+    """Look up and cache the paid parking schedules of parking machines or areas.
 
     Results are kept for the local day they were fetched on; machines that are
-    not cached are fetched together, in five requests. After a failure nothing
-    is asked for ``FAILURE_BACKOFF``.
+    not cached are fetched together, in five requests, and the areas of one
+    ``paid_areas`` call in four. After a failure nothing is asked for
+    ``FAILURE_BACKOFF``.
     """
 
     fetch_json: FetchJson
     area_manager_id: str
     _cache: dict[str, tuple[date, PaidArea | None]] = field(default_factory=dict)
+    _area_cache: dict[tuple[str, str], tuple[date, tuple[PaidArea, ...]]] = field(
+        default_factory=dict
+    )
     _retry_at: datetime | None = None
     _error: str | None = None
 
@@ -151,6 +184,67 @@ class RdwPaidParking:
             return Lookup("ok", area) if area is not None else Lookup("not_found")
         return Lookup("unavailable", error=self._error)
 
+    async def paid_areas(
+        self, prefix: str, pattern: str, today: date, now: datetime
+    ) -> AreasLookup:
+        """Return the paid areas whose id starts with ``prefix`` and matches ``pattern``.
+
+        The paid parking links of the areas starting with ``prefix`` are asked for;
+        ``pattern``, a regular expression matched against the whole area id, then
+        picks the areas, so ``T10[A-Z]?`` keeps ``T10`` and ``T10A`` but not ``T100``.
+        Areas without a basic paid parking regulation are left out. The result is
+        kept for ``today``; a failure is kept quiet and reported as ``unavailable``.
+        """
+        key = (prefix, pattern)
+        cached = self._area_cache.get(key)
+        if cached is None or cached[0] != today:
+            if self._retry_at is not None and now < self._retry_at:
+                return AreasLookup("unavailable", error=self._error)
+            try:
+                areas = await self._fetch_areas(prefix, re.compile(pattern), today)
+            except PyCityVisitorParkingError as exc:
+                self._error = type(exc).__name__
+                self._retry_at = now + FAILURE_BACKOFF
+                return AreasLookup("unavailable", error=self._error)
+            self._error = None
+            self._retry_at = None
+            cached = self._area_cache[key] = (today, areas)
+        return AreasLookup("ok", cached[1]) if cached[1] else AreasLookup("not_found")
+
+    async def _fetch_areas(
+        self, prefix: str, pattern: re.Pattern[str], today: date
+    ) -> tuple[PaidArea, ...]:
+        """Return the paid areas matching ``prefix`` and ``pattern``, sorted by id.
+
+        An area's link to a regulation has its own validity; the time frames are
+        clipped to it. The regulations are those linked today, else the next ones.
+        """
+        manager = _literal(self.area_manager_id)
+        found = await self._area_links(manager, f"areaid like {_literal(prefix + '%')}", today)
+        links_by_area = {area: links for area, links in found.items() if pattern.fullmatch(area)}
+        descriptions, frames_by_regulation = await self._basic_regulations(
+            manager, _regulation_ids(links_by_area), today
+        )
+        areas: list[PaidArea] = []
+        for area, links in sorted(links_by_area.items()):
+            basic = [
+                (period, regulation) for period, regulation in links if regulation in descriptions
+            ]
+            if not basic:
+                continue
+            current = [link for link in basic if _covers(link[0], today)] or basic
+            areas.append(
+                PaidArea(
+                    area_id=area,
+                    regulations=tuple(
+                        descriptions[regulation]
+                        for regulation in sorted({regulation for _, regulation in current})
+                    ),
+                    frames=tuple(_area_frames(basic, frames_by_regulation)),
+                )
+            )
+        return tuple(areas)
+
     async def _fetch(self, selling_point_ids: Collection[str], today: date) -> dict[str, PaidArea]:
         """Return the paid area of each known machine.
 
@@ -172,34 +266,21 @@ class RdwPaidParking:
         if not registrations:
             return {}
         area_ids = sorted({area for periods in registrations.values() for _, area in periods})
-        links = await self._query(
-            AREA_REGULATIONS,
-            f"areamanagerid={manager} AND areaid in({_literals(area_ids)})"
-            f" AND usageid={_literal(PAID_PARKING_USAGE)}",
-        )
-        links_by_area: dict[str, list[tuple[_Period, str]]] = {area: [] for area in area_ids}
-        for row in links:
-            area, regulation = _text(row, "areaid"), _text(row, "regulationid")
-            period = _validity(row, "startdatearearegulation", "enddatearearegulation", today)
-            if area in links_by_area and regulation and period is not None:
-                links_by_area[area].append((period, regulation))
+        found = await self._area_links(manager, f"areaid in({_literals(area_ids)})", today)
+        links_by_area = {area: found.get(area, []) for area in area_ids}
         descriptions, frames_by_regulation = await self._basic_regulations(
-            manager,
-            sorted({regulation for links in links_by_area.values() for _, regulation in links}),
-            today,
+            manager, _regulation_ids(links_by_area), today
         )
         areas: dict[str, PaidArea] = {}
-        for point, found in registrations.items():
-            periods = _by_precedence(found)
+        for point, registered in registrations.items():
+            periods = _by_precedence(registered)
             if not periods:
                 continue
-            frames: list[TimeFrame] = []
-            for point_period, area in periods:
-                for link_period, regulation in links_by_area[area]:
-                    for frame in frames_by_regulation.get(regulation, ()):
-                        clipped = _clip(frame, point_period, link_period)
-                        if clipped is not None:
-                            frames.append(clipped)
+            frames = [
+                frame
+                for point_period, area in periods
+                for frame in _area_frames(links_by_area[area], frames_by_regulation, point_period)
+            ]
             # The area and regulations that apply today, else the next ones.
             current_period, current_area = min(
                 periods, key=lambda item: (not _covers(item[0], today), item[0][0])
@@ -219,6 +300,25 @@ class RdwPaidParking:
                 frames=tuple(frames),
             )
         return areas
+
+    async def _area_links(
+        self, manager: str, areas: str, today: date
+    ) -> dict[str, list[tuple[_Period, str]]]:
+        """Return the paid parking regulations of the areas meeting the ``areas`` condition.
+
+        Each link comes with its validity; ended links are left out.
+        """
+        rows = await self._query(
+            AREA_REGULATIONS,
+            f"areamanagerid={manager} AND {areas} AND usageid={_literal(PAID_PARKING_USAGE)}",
+        )
+        links: dict[str, list[tuple[_Period, str]]] = {}
+        for row in rows:
+            area, regulation = _text(row, "areaid"), _text(row, "regulationid")
+            period = _validity(row, "startdatearearegulation", "enddatearearegulation", today)
+            if area and regulation and period is not None:
+                links.setdefault(area, []).append((period, regulation))
+        return links
 
     async def _basic_regulations(
         self, manager: str, regulation_ids: list[str], today: date
@@ -351,6 +451,27 @@ def _clip(frame: TimeFrame, *periods: _Period) -> TimeFrame | None:
     if valid_until is not None and valid_until <= valid_from:
         return None
     return TimeFrame(frame.weekday, frame.start_minute, frame.end_minute, valid_from, valid_until)
+
+
+def _regulation_ids(links_by_area: Mapping[str, list[tuple[_Period, str]]]) -> list[str]:
+    return sorted({regulation for links in links_by_area.values() for _, regulation in links})
+
+
+def _area_frames(
+    links: list[tuple[_Period, str]],
+    frames_by_regulation: Mapping[str, list[TimeFrame]],
+    *periods: _Period,
+) -> list[TimeFrame]:
+    """Return the paid time frames of an area's regulation links.
+
+    Each frame is limited to its link's validity and to ``periods``.
+    """
+    return [
+        clipped
+        for link_period, regulation in links
+        for frame in frames_by_regulation.get(regulation, ())
+        if (clipped := _clip(frame, *periods, link_period)) is not None
+    ]
 
 
 def _by_precedence(registrations: list[tuple[_Period, str]]) -> list[tuple[_Period, str]]:

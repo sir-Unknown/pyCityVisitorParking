@@ -27,4 +27,4 @@ async def test_providers_without_the_capability_reject_a_reservation_target_id()
                 )
             assert await provider.list_reservation_targets() == []
             checked.add(info.id)
-    assert {"2park", "dvsportal", "the_hague"} <= checked
+    assert {"2park", "dvsportal"} <= checked

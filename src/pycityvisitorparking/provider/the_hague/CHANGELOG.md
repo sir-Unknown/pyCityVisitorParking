@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The parts of the permit's zone with their own paid hours are reservation targets (`reservation_target_selection: "list"`, `reservation_target_paid_hours_only: true`), read from RDW Open Data Parkeren (area manager `518`, areas `T<zone>` and `T<zone><letter>`) ([#173](https://github.com/sir-Unknown/pyCityVisitorParking/issues/173)). The whole zone, with the API's paid hours, is listed first and stays the default; without the open data it is the only target. `start_reservation()` checks a `reservation_target_id` against the list and does not send it to the API.
+- `fetch_all()` reads the account once for the permit and the targets.
+- `diagnostics()` shows the public RDW open data fields of the paid parking lookup, and its summary holds `parking_zones` (zone, lookup status, number of areas).
+
 ## 0.7.1
 
 - Breaking: the balance (`debit_minutes`) is reported in `Permit.balances` as one `MINUTE` balance instead of `remaining_balance` and `balance_unit`; the amount is unchanged.

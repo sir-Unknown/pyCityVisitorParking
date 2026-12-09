@@ -43,6 +43,8 @@ Recommended endpoints:
 - `add_favorite`
 - `update_favorite`
 - `remove_favorite`
+- `list_reservation_targets` / `get_reservation_target`
+- `fetch_all` (one account request for the permit and the targets)
 
 ## Migration notes
 
@@ -55,14 +57,44 @@ Recommended endpoints:
 
 - `Permit.id` uses `Account.id`.
 - `Permit.balances` holds one `MINUTE` balance from `Account.debit_minutes`.
-- `Permit.paid_hours` is empty because the public API does not expose
-  paid hours. When the account has no `zone_validity` list, the provider reads
+- `Permit.paid_hours` holds the API's paid window for the whole zone. When the
+  account has no `zone_validity` list, the provider reads
   `zone.start_time`/`zone.end_time` as the paid hours if available and logs one
-  debug line with the raw type/count and the fallback timestamps.
+  debug line with the raw type/count and the fallback timestamps. The paid hours
+  of the zone's parts are reservation targets (see below).
 - If an undocumented `zone_validity` list is present, entries with `is_free`
   set to `true` are filtered out.
-- Reservations map directly to `Reservation` fields.
+- Reservations map directly to `Reservation` fields; `reservation_target_id` is
+  always `None`.
 - Favorites map directly to `Favorite` fields.
+
+## Reservation targets: parking zones
+
+The API reports one paid window for the whole permit zone (`Account.zone`), while
+the municipality splits a zone into parts with their own paid hours. The manifest
+sets `reservation_target_selection: "list"` and
+`reservation_target_paid_hours_only: true`: the targets only choose which paid
+hours apply. `list_reservation_targets()` returns:
+
+1. The whole zone: `id` is `zone.id` (for example `10`), `name` is `zone.name`
+   (for example `Benoordenhout - Zone 10`), and `paid_hours` equals
+   `Permit.paid_hours`. This is the default; its window is wide and therefore safe.
+2. Each part of the zone registered in RDW Open Data Parkeren
+   (`opendata.rdw.nl`, public data, no credentials sent) for area manager `518`:
+   paid parking areas `T<zone>` and `T<zone><letter>` (`T10`, `T10A`, ..., not
+   `T100`) with a basic paid parking regulation. `id` is the area id (`T10A`),
+   `name` the code without `T` (`10A`), `description` the regulation's
+   description (for example `ma/vr 9/24 za 9/17 2,75`), and `paid_hours` its
+   paid time frames (fare above zero) for today and the next 14 days, in UTC.
+   Sorted by name.
+
+The open data is read once per local day (four requests) and not again for an
+hour after a failure; without it only the whole zone is listed. An account
+without a zone has no targets. `start_reservation()` checks a
+`reservation_target_id` against this list (`ValidationError` otherwise) and
+books the reservation for the account's zone as before; the id is not sent.
+`diagnostics()` shows the public RDW fields of these requests, and its summary
+holds `parking_zones` with the zone, the lookup status and the number of areas.
 
 ## Time handling
 
@@ -86,6 +118,9 @@ characters.
   messages.
 - A "start now" reservation is sent with the current time (D1); this is not
   verified against the live backend.
+- Zone parts are found by the API's zone code (verified for zone `10`). RDW writes
+  zones below 10 with a leading zero (`T01`); how the API reports those zone
+  codes is not verified, so such a zone may list only the whole zone.
 
 ## Design decisions
 

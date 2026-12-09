@@ -34,7 +34,7 @@ Each provider must include a `manifest.json` with:
 }
 ```
 
-`balance_units` and `reservation_target_selection` are optional. Manifests are validated against:
+`balance_units`, `reservation_target_selection` and `reservation_target_paid_hours_only` are optional. Manifests are validated against:
 `src/pycityvisitorparking/provider/manifest.schema.json`.
 
 ## Provider class export
@@ -130,11 +130,13 @@ Filter out free windows. Use
 When the provider's own API has no (or too coarse) paid hours, the municipality's
 registration in the national parking register can be read from RDW Open Data
 Parkeren with `RdwPaidParking` from `pycityvisitorparking.provider.rdw`: it maps
-parking machines to their area's basic paid parking time frames, caches them per
-day and backs off after failures. Pass it `self._get_open_data_json`, which GETs
+parking machines (`prefetch`/`lookup`) or areas whose id matches a pattern
+(`paid_areas`) to their basic paid parking time frames, caches them per day and
+backs off after failures; `PaidArea.local_windows()` expands a schedule over
+coming days in local time. Pass it `self._get_open_data_json`, which GETs
 public JSON without the provider's headers or credentials and records the
 requests for `diagnostics()`. Prefer it only where a machine or area identifier
-links the permit to an RDW area; see the Amsterdam provider.
+links the permit to an RDW area; see the Amsterdam and The Hague providers.
 
 ## Reservation validation
 
@@ -197,6 +199,13 @@ login key or `start_reservation()` argument. Model it as a reservation target:
   `update_reservation()` never changes the target.
 - Keep provider-native fields (`location`, `machine_id`, zone numbers) internal; the
   target `id` is an opaque string.
+- Set `capabilities.reservation_target_paid_hours_only` to `true` when the targets only
+  choose which paid hours apply and the backend books every reservation the same way
+  (for example parts of a permit zone with their own paid hours, while the backend only
+  knows the zone). `start_reservation()` still validates the id against the list but
+  does not send it, and `Reservation.reservation_target_id` stays `None`. List the
+  backend's own paid hours first, as the default target equal to `Permit.paid_hours`.
+  It requires `reservation_target_selection`.
 
 ## Public models only
 

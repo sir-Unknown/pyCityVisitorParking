@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -8,8 +9,9 @@ import aiohttp
 import pytest
 
 from pycityvisitorparking.exceptions import AuthError, NetworkError, ProviderError, ValidationError
-from pycityvisitorparking.models import Balance, Favorite
+from pycityvisitorparking.models import Balance, Favorite, PaidHoursBlock
 from pycityvisitorparking.provider.loader import ProviderManifest
+from pycityvisitorparking.provider.rdw import AREA_REGULATIONS, FARE_PARTS, REGULATIONS, TIME_FRAMES
 from pycityvisitorparking.provider.the_hague.api import Provider
 from pycityvisitorparking.provider.the_hague.const import PERMIT_MEDIA_TYPE_HEADER
 
@@ -472,3 +474,233 @@ async def test_request_json_requires_authentication() -> None:
     )
     with pytest.raises(AuthError):
         await provider._request_json("GET", "/account/0", allow_reauth=True)
+
+
+class _RoutingSession:
+    """Answer each request by the end of its URL; records every request."""
+
+    def __init__(self, routes: dict[str, Any]) -> None:
+        self.routes = routes
+        self.calls: list[dict[str, Any]] = []
+
+    def request(self, method: str, url: str, **kwargs: Any) -> _FakeRequestContext:
+        self.calls.append({"method": method, "url": url, "kwargs": kwargs})
+        for suffix, payload in self.routes.items():
+            if url.endswith(suffix):
+                return _FakeRequestContext(_FakeResponse(payload))
+        raise AssertionError(f"unexpected request {method} {url}")
+
+
+class _OpenData:
+    def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
+        self.rows = rows
+        self.queries: list[tuple[str, Mapping[str, str]]] = []
+        self.error: Exception | None = None
+
+    async def __call__(self, url: str, params: Mapping[str, str]) -> Any:
+        dataset = url.rsplit("/", 1)[1].removesuffix(".json")
+        self.queries.append((dataset, params))
+        if self.error is not None:
+            raise self.error
+        return self.rows.get(dataset, [])
+
+
+def _rdw_frames(regulation: str, days: tuple[str, ...], start: str, end: str):
+    return [
+        {
+            "regulationid": regulation,
+            "daytimeframe": day,
+            "starttimetimeframe": start,
+            "endtimetimeframe": end,
+            "farecalculationcode": "F275",
+            "startdatetimeframe": "20150916000000",
+            "enddatetimeframe": "29991231235959",
+        }
+        for day in days
+    ]
+
+
+_WEEKDAYS_NL = ("MAANDAG", "DINSDAG", "WOENSDAG", "DONDERDAG", "VRIJDAG")
+# Zone 10 in RDW open data, trimmed to two of its parts and a zone 100.
+_ZONE_ROWS: dict[str, list[dict[str, Any]]] = {
+    AREA_REGULATIONS: [
+        {
+            "areaid": area,
+            "regulationid": regulation,
+            "usageid": "BETAALDP",
+            "startdatearearegulation": "20150916140051",
+            "enddatearearegulation": "29991231235959",
+        }
+        for area, regulation in (("T10A", "R10"), ("T10", "R08"), ("T100", "R99"))
+    ],
+    REGULATIONS: [
+        {
+            "regulationid": regulation,
+            "regulationtype": "B",
+            "regulationdesc": description,
+            "startdateregulation": "20150101",
+            "enddateregulation": "29991231",
+        }
+        for regulation, description in (
+            ("R08", "ma/vr 9/17 2,75"),
+            ("R10", "ma/vr 9/24 za 9/17 2,75"),
+            ("R99", "ma/zo 0/24 2,75"),
+        )
+    ],
+    TIME_FRAMES: [
+        *_rdw_frames("R08", _WEEKDAYS_NL, "900", "1700"),
+        *_rdw_frames("R10", _WEEKDAYS_NL, "900", "2400"),
+        *_rdw_frames("R10", ("ZATERDAG",), "900", "1700"),
+        *_rdw_frames("R99", (*_WEEKDAYS_NL, "ZATERDAG", "ZONDAG"), "0", "2400"),
+    ],
+    FARE_PARTS: [
+        {
+            "farecalculationcode": "F275",
+            "amountfarepart": "0.04583333",
+            "startdatefarepart": "20150101",
+            "enddatefarepart": "29991231",
+        }
+    ],
+}
+
+_ZONE_ACCOUNT = {
+    "id": 9,
+    "debit_minutes": 42,
+    "zone": {
+        "id": "10",
+        "name": "Benoordenhout - Zone 10",
+        "start_time": "2024-01-01T09:00:00+01:00",
+        "end_time": "2024-01-02T00:00:00+01:00",
+    },
+}
+
+
+def _zone_provider(
+    routes: dict[str, Any] | None = None,
+) -> tuple[Provider, _RoutingSession, _OpenData]:
+    session = _RoutingSession(routes or {"/api/account/0": _ZONE_ACCOUNT})
+    provider = Provider(
+        session,  # type: ignore[arg-type]
+        ProviderManifest(
+            id="the_hague",
+            name="The Hague",
+            favorite_update_fields=("license_plate", "name"),
+            reservation_update_fields=("end_time",),
+            balance_units=("MINUTE",),
+            reservation_target_selection="list",
+            reservation_target_paid_hours_only=True,
+        ),
+        base_url="https://example",
+    )
+    provider._logged_in = True
+    provider._now = lambda: NOW
+    open_data = _OpenData(_ZONE_ROWS)
+    provider._rdw.fetch_json = open_data
+    return provider, session, open_data
+
+
+@pytest.mark.asyncio
+async def test_reservation_targets_are_the_zone_then_its_parts() -> None:
+    provider, _session, open_data = _zone_provider()
+
+    permit = await provider.get_permit()
+    targets = await provider.list_reservation_targets()
+
+    assert [(t.id, t.name, t.description) for t in targets] == [
+        ("10", "Benoordenhout - Zone 10", None),
+        ("T10", "10", "ma/vr 9/17 2,75"),
+        ("T10A", "10A", "ma/vr 9/24 za 9/17 2,75"),
+    ]
+    # The whole zone keeps the API's wide window, also the permit's paid hours.
+    assert (
+        targets[0].paid_hours
+        == permit.paid_hours
+        == [PaidHoursBlock("2024-01-01T08:00:00Z", "2024-01-01T23:00:00Z")]
+    )
+    # Monday 1 January 2024 and the 14 days after it, in UTC.
+    t10, t10a = targets[1].paid_hours, targets[2].paid_hours
+    assert t10[0] == PaidHoursBlock("2024-01-01T08:00:00Z", "2024-01-01T16:00:00Z")
+    assert len(t10) == 11
+    assert PaidHoursBlock("2024-01-06T08:00:00Z", "2024-01-06T16:00:00Z") in t10a
+    assert len(t10a) == 13
+    # Asked for The Hague's areas of zone 10 only.
+    assert open_data.queries[0][1]["$where"] == (
+        "areamanagerid='518' AND areaid like 'T10%' AND usageid='BETAALDP'"
+    )
+    assert provider.diagnostics()["summary"]["parking_zones"] == {
+        "zone": "10",
+        "status": "ok",
+        "areas": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_all_reads_the_account_once_and_open_data_once_a_day() -> None:
+    provider, session, open_data = _zone_provider(
+        {"/api/account/0": _ZONE_ACCOUNT, "/api/reservation": [], "/api/favorite": []}
+    )
+
+    permit, reservations, favorites, targets = await provider.fetch_all()
+    await provider.fetch_all()
+
+    account_calls = [call for call in session.calls if call["url"].endswith("/account/0")]
+    assert len(account_calls) == 2
+    assert (permit.id, reservations, favorites) == ("9", [], [])
+    assert [target.id for target in targets] == ["10", "T10", "T10A"]
+    assert len(open_data.queries) == 4
+
+
+@pytest.mark.asyncio
+async def test_without_open_data_only_the_zone_is_a_target() -> None:
+    provider, _session, open_data = _zone_provider()
+    open_data.error = NetworkError("Network request failed.")
+
+    targets = await provider.list_reservation_targets()
+    await provider.list_reservation_targets()
+
+    assert [target.id for target in targets] == ["10"]
+    # Not asked again before the backoff ends.
+    assert len(open_data.queries) == 1
+    assert provider.diagnostics()["summary"]["parking_zones"] == {
+        "zone": "10",
+        "status": "unavailable",
+        "error": "NetworkError",
+        "areas": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_account_without_zone_has_no_targets() -> None:
+    provider, _session, open_data = _zone_provider({"/api/account/0": {"id": 9}})
+
+    assert await provider.list_reservation_targets() == []
+    assert open_data.queries == []
+
+
+@pytest.mark.asyncio
+async def test_start_reservation_validates_the_target_but_does_not_send_it() -> None:
+    reservation = {
+        "id": "abc",
+        "name": "AB12CD",
+        "license_plate": "AB12CD",
+        "start_time": "2024-01-01T10:00:00Z",
+        "end_time": "2024-01-01T11:00:00Z",
+    }
+    provider, session, _open_data = _zone_provider(
+        {"/api/account/0": _ZONE_ACCOUNT, "/api/reservation": reservation}
+    )
+    start = datetime(2024, 1, 1, 10, tzinfo=UTC)
+
+    with pytest.raises(ValidationError):
+        await provider.start_reservation(
+            "AB12CD", start, start + timedelta(hours=1), reservation_target_id="T99"
+        )
+    assert not [call for call in session.calls if call["method"] == "POST"]
+
+    result = await provider.start_reservation(
+        "AB12CD", start, start + timedelta(hours=1), reservation_target_id="T10A"
+    )
+
+    [post] = [call for call in session.calls if call["method"] == "POST"]
+    assert set(post["kwargs"]["json"]) == {"id", "name", "license_plate", "start_time", "end_time"}
+    assert result.reservation_target_id is None

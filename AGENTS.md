@@ -153,6 +153,7 @@ Current model expectations:
   - `reservation_update_fields`
   - `balance_units`
   - `reservation_target_selection`
+  - `reservation_target_paid_hours_only`
 - `Permit` exposes:
   - `id`
   - `paid_hours`
@@ -320,6 +321,7 @@ Current manifest expectations include:
 - `capabilities.reservation_update_fields`
 - optional `capabilities.balance_units`
 - optional `capabilities.reservation_target_selection` (`list` or `free_input`)
+- optional `capabilities.reservation_target_paid_hours_only` (boolean, default `false`; requires `reservation_target_selection`)
 
 ### Rules
 

@@ -17,3 +17,9 @@ DEFAULT_HEADERS = {
     "User-Agent": "pycityvisitorparking-the-hague",
     REQUESTED_WITH_HEADER: DEFAULT_REQUESTED_WITH,
 }
+
+# The Hague in RDW Open Data Parkeren, and the prefix of its paid parking area ids.
+RDW_AREA_MANAGER_ID = "518"
+RDW_AREA_PREFIX = "T"
+# Paid hours of a paid hours zone cover today and this many following days.
+PAID_HOURS_DAYS = 14

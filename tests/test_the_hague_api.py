@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -16,15 +16,13 @@ from pycityvisitorparking.provider.rdw import (
     FARE_PARTS,
     REGULATIONS,
     TIME_FRAMES,
-    PaidArea,
-    TimeFrame,
 )
 from pycityvisitorparking.provider.the_hague.api import Provider
 from pycityvisitorparking.provider.the_hague.const import (
     MUNICIPAL_ZONES_URL,
     PERMIT_MEDIA_TYPE_HEADER,
 )
-from pycityvisitorparking.provider.the_hague.zones import combined_name, describe
+from pycityvisitorparking.provider.the_hague.zones import combined_name
 
 
 class _DummySession:
@@ -661,15 +659,11 @@ async def test_reservation_targets_are_the_zone_then_its_named_parts() -> None:
 
     # The municipality's permit areas with their names; parts with the same paid
     # hours are one target. T10B and T10D are no permit areas.
-    assert [(t.id, t.name, t.description) for t in targets] == [
-        ("10", "Benoordenhout - Zone 10", None),
-        ("T10", "Benoordenhout", "Mon-Fri 9-17"),
-        (
-            "T10A+T10C",
-            "Benoordenhout - van Hoytemastraat, Weissenbruchstraat",
-            "Mon-Fri 9-24, Sat 9-17",
-        ),
-        ("T10E", "Benoordenhout - Zuid", "Mon-Fri 9-24"),
+    assert [(t.id, t.name) for t in targets] == [
+        ("10", "Benoordenhout - Zone 10"),
+        ("T10", "Benoordenhout"),
+        ("T10A+T10C", "Benoordenhout - van Hoytemastraat, Weissenbruchstraat"),
+        ("T10E", "Benoordenhout - Zuid"),
     ]
     # The whole zone keeps the API's wide window, also the permit's paid hours.
     assert (
@@ -816,16 +810,3 @@ def test_zone_names_join_their_shared_part_once() -> None:
     assert combined_name(["A - c", "A"]) == "A, c"
     assert combined_name(["A - b", "B - c"]) == "A - b, B - c"
     assert combined_name(["A - b"]) == "A - b"
-
-
-def test_zone_description_groups_days_and_joins_touching_windows() -> None:
-    frames = (
-        *(TimeFrame(day, 540, 1080, date(2020, 1, 1), None) for day in range(5)),
-        *(TimeFrame(day, 1080, 1440, date(2020, 1, 1), None) for day in range(5)),
-        TimeFrame(5, 0, 120, date(2020, 1, 1), None),
-        TimeFrame(5, 570, 1440, date(2020, 1, 1), None),
-    )
-    area = PaidArea("T01G", (), frames)
-
-    assert describe(area, date(2024, 1, 3)) == "Mon-Fri 9-24, Sat 0-2 and 9:30-24"
-    assert describe(PaidArea("T00", (), ()), date(2024, 1, 3)) == "No paid parking"

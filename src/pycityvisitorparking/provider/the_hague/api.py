@@ -37,7 +37,6 @@ from .const import (
 from .zones import (
     MunicipalZones,
     combined_name,
-    describe,
     paid_minutes,
     rdw_area_id,
     rdw_area_query,
@@ -512,7 +511,6 @@ class Provider(BaseProvider):
         return ReservationTarget(
             id="+".join(part.area_id for _, part in group),
             name=combined_name([part_name for part_name, _ in group]),
-            description=describe(area, today),
             paid_hours=self._filter_paid_hours(entries),
         )
 

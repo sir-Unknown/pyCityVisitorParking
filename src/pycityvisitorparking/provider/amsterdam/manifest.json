@@ -2,7 +2,7 @@
   "id": "amsterdam",
   "name": "Amsterdam (EGIS Parking Services)",
   "capabilities": {
-    "favorite_update_fields": [],
+    "favorite_update_fields": ["license_plate", "name"],
     "reservation_update_fields": ["end_time"],
     "balance_units": ["MINUTE", "EURO"],
     "reservation_target_selection": "free_input"

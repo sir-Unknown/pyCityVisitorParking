@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Amsterdam: `update_favorite` is supported (`favorite_update_fields` is now `license_plate` and `name`). The old favorite is replaced by a new one, with a new id.
+
 ## 0.7.2
 
 - `BaseProvider.diagnostics()` is shorter and more concrete ([#172](https://github.com/sir-Unknown/pyCityVisitorParking/issues/172)). It takes `detail`: the default `"brief"` returns one entry per request (method and redacted path) with `count`, `first_at` and `last_at`. `responses` now holds the latest successful response of each request instead of individual requests, and the new `failures` holds the latest failure of each request, kept separately so routine refreshes never push a failure out. Each keeps the 20 most recently seen requests, and lists outside the provider's safe fields keep one item. `detail="full"` returns the previous content: the latest 20 individual requests with three list items. Any other `detail` raises `ValidationError`. In both views `summary.requests` reports how many requests were made and failed, failures per `error_code` (or error type when there is none) and when a request last succeeded and failed; providers must not use the `requests` key in their own summary. The `diagnostics entry` debug log line is unchanged.

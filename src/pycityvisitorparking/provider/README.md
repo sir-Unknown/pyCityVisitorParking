@@ -139,7 +139,7 @@ requests for `diagnostics()`. Prefer it only where a machine or area identifier
 links the permit to an RDW area; see the Amsterdam provider. RDW areas can be
 more than the municipality's own areas (for example rules for paying parkers
 only); when the municipality publishes its areas as open data, take the areas
-and their names from there and only the paid hours from RDW, as The Hague does.
+and their names from there and only the paid hours from RDW.
 
 ## Reservation validation
 

@@ -94,8 +94,8 @@ hours apply. `list_reservation_targets()` returns:
    area ids joined with `+` (`T10A+T10C`), `name` their municipal names with
    the shared part once (`Benoordenhout - van Hoytemastraat, Weissenbruchstraat`;
    with the bare shared name among them `Centrum, Zoutmanstraat - ...`),
-   and `description` a short Dutch text generated from the paid hours of the
-   coming week (`ma-vr 9-24, za 9-17`). Sorted by code.
+   and `description` a short summary generated from the paid hours of the
+   coming week (`Mon-Fri 9-24, Sat 9-17`). Sorted by code.
 
 Both sources are read once per local day (one municipal and four RDW requests)
 and not again for an hour after a failure; without either only the whole zone

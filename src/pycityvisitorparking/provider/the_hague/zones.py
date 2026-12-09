@@ -18,7 +18,7 @@ from ...exceptions import ProviderError, PyCityVisitorParkingError
 from ..rdw import FAILURE_BACKOFF, FetchJson, LookupStatus, PaidArea
 from .const import MUNICIPAL_ZONES_URL, RDW_AREA_PREFIX
 
-_DAY_NAMES = ("ma", "di", "wo", "do", "vr", "za", "zo")
+_DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _CODE_RE = re.compile(r"(\d+)([A-Z]?)")
 
 
@@ -144,7 +144,7 @@ def combined_name(names: Sequence[str]) -> str:
 
 
 def describe(area: PaidArea, today: date) -> str:
-    """Describe the paid hours of the week from ``today`` in short Dutch: ``ma-vr 9-24``."""
+    """Describe the paid hours of the week from ``today``: ``Mon-Fri 9-24``."""
     by_weekday = {
         day.weekday(): _joined(area.minutes_on(day))
         for day in (today + timedelta(days=offset) for offset in range(7))
@@ -158,10 +158,10 @@ def describe(area: PaidArea, today: date) -> str:
             last += 1
         if week[first]:
             days = _DAY_NAMES[first] if first == last else f"{_DAY_NAMES[first]}-{_DAY_NAMES[last]}"
-            hours = " en ".join(f"{_hour(start)}-{_hour(end)}" for start, end in week[first])
+            hours = " and ".join(f"{_hour(start)}-{_hour(end)}" for start, end in week[first])
             parts.append(f"{days} {hours}")
         first = last + 1
-    return ", ".join(parts) or "geen betaald parkeren"
+    return ", ".join(parts) or "No paid parking"
 
 
 def _joined(windows: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:

@@ -452,7 +452,8 @@ class Provider(BaseProvider):
         name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else zone_id
         targets = [ReservationTarget(id=zone_id, name=name, paid_hours=permit.paid_hours)]
         summary: dict[str, Any] = {"zone": zone_id}
-        code = zone_id.upper()
+        # RDW writes numeric zone codes with at least two digits (zone 1 is T01).
+        code = zone_id.zfill(2) if zone_id.isdigit() else zone_id.upper()
         if code.isascii() and code.isalnum():
             today = self._now().astimezone(LOCAL_TZ).date()
             prefix = f"{RDW_AREA_PREFIX}{code}"

@@ -704,3 +704,25 @@ async def test_start_reservation_validates_the_target_but_does_not_send_it() -> 
     [post] = [call for call in session.calls if call["method"] == "POST"]
     assert set(post["kwargs"]["json"]) == {"id", "name", "license_plate", "start_time", "end_time"}
     assert result.reservation_target_id is None
+
+
+@pytest.mark.asyncio
+async def test_single_digit_zone_matches_the_two_digit_areas() -> None:
+    account = {**_ZONE_ACCOUNT, "zone": {**_ZONE_ACCOUNT["zone"], "id": 1, "name": "Zone 1"}}
+    provider, _session, open_data = _zone_provider({"/api/account/0": account})
+    open_data.rows = {
+        **_ZONE_ROWS,
+        AREA_REGULATIONS: [
+            {**row, "areaid": row["areaid"].replace("T10", "T01")}
+            for row in _ZONE_ROWS[AREA_REGULATIONS]
+        ],
+    }
+
+    targets = await provider.list_reservation_targets()
+
+    assert [(target.id, target.name) for target in targets] == [
+        ("1", "Zone 1"),
+        ("T01", "01"),
+        ("T01A", "01A"),
+    ]
+    assert "areaid like 'T01%'" in open_data.queries[0][1]["$where"]

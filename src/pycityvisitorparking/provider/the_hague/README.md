@@ -82,7 +82,8 @@ hours apply. `list_reservation_targets()` returns:
 2. Each part of the zone registered in RDW Open Data Parkeren
    (`opendata.rdw.nl`, public data, no credentials sent) for area manager `518`:
    paid parking areas `T<zone>` and `T<zone><letter>` (`T10`, `T10A`, ..., not
-   `T100`) with a basic paid parking regulation. `id` is the area id (`T10A`),
+   `T100`; a numeric zone code is padded to two digits, so zone `1` matches `T01`
+   and `T01A`) with a basic paid parking regulation. `id` is the area id (`T10A`),
    `name` the code without `T` (`10A`), `description` the regulation's
    description (for example `ma/vr 9/24 za 9/17 2,75`), and `paid_hours` its
    paid time frames (fare above zero) for today and the next 14 days, in UTC.
@@ -119,8 +120,9 @@ characters.
 - A "start now" reservation is sent with the current time (D1); this is not
   verified against the live backend.
 - Zone parts are found by the API's zone code (verified for zone `10`). RDW writes
-  zones below 10 with a leading zero (`T01`); how the API reports those zone
-  codes is not verified, so such a zone may list only the whole zone.
+  zones below 10 with a leading zero (`T01`), so a numeric code is padded to two
+  digits; whether the API reports those zones as `1` or `01` is not verified
+  (both match).
 
 ## Design decisions
 

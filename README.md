@@ -142,7 +142,7 @@ Public data models:
 
 Model highlights:
 
-- `ProviderInfo` includes `id`, `favorite_update_fields`, `reservation_update_fields`, `balance_units`, and `reservation_target_selection`
+- `ProviderInfo` includes `id`, `favorite_update_fields`, `reservation_update_fields`, `balance_units`, `reservation_target_selection`, and `reservation_target_paid_hours_only`
 - `Permit` includes `id`, `paid_hours`, `balances`, and an optional display `name`; `balances` is a list of `Balance` (`amount`, `unit`, and an optional UTC ISO 8601 `expires_at` when the balance lapses), at most one per unit with the primary balance first, and empty when the provider reports none
 - `PaidHoursBlock` contains UTC ISO 8601 `start_time` and `end_time`
 - `ReservationTarget` includes an opaque `id`, a display `name`, an optional `description`, and its own `paid_hours`
@@ -187,6 +187,14 @@ returned as `Reservation.reservation_target_id`; updating a reservation never ch
 starting; an id the provider cannot resolve raises `ValidationError`.
 `fetch_all()` returns `(permit, reservations, favorites, targets)`, so a refresh gets the targets without a second round of requests. `fetch_all(reservation_target_ids=[...])` appends the given ids that are not listed, resolved like `get_reservation_target()`, for example a user's favorite targets; ids the provider cannot resolve are skipped. Only `free_input` providers resolve unlisted ids.
 Target ids are opaque strings; provider-native values stay inside the provider.
+
+When `ProviderInfo.reservation_target_paid_hours_only` is `True`, the targets only choose
+which paid hours apply, for example a part of the permit's zone with its own paid hours.
+`start_reservation()` still checks a given `reservation_target_id` against the list, but
+the provider books the reservation the same way for every target, and
+`Reservation.reservation_target_id` may be `None`. The first target is the provider's own,
+wide paid hours (`Permit.paid_hours`); callers can keep the user's choice and use that
+target's `paid_hours` instead.
 
 ### Diagnostics
 

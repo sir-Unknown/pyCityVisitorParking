@@ -8,6 +8,7 @@ from pycityvisitorparking.exceptions import RateLimitError
 from pycityvisitorparking.provider.rdw import (
     AREA_REGULATIONS,
     FARE_PARTS,
+    LOCAL_TZ,
     REGULATIONS,
     SELLING_POINTS,
     TIME_FRAMES,
@@ -326,3 +327,155 @@ async def test_future_registration_applies_from_its_own_date(old_end: str) -> No
     # newer registration's hours, also when the old one never ended.
     assert area.minutes_on(date(2030, 12, 30)) == [(540, 1140)]
     assert area.minutes_on(date(2031, 1, 6)) == [(600, 1440)]
+
+
+def _frames(regulation: str, days: tuple[str, ...], start: str, end: str, valid_from: str):
+    return [
+        {
+            "regulationid": regulation,
+            "daytimeframe": day,
+            "starttimetimeframe": start,
+            "endtimetimeframe": end,
+            "farecalculationcode": "F275",
+            "startdatetimeframe": valid_from,
+            "enddatetimeframe": "29991231235959",
+        }
+        for day in days
+    ]
+
+
+def _link(area: str, regulation: str, start: str = "20150916140051", end: str = "29991231235959"):
+    return {
+        "areaid": area,
+        "regulationid": regulation,
+        "usageid": "BETAALDP",
+        "startdatearearegulation": start,
+        "enddatearearegulation": end,
+    }
+
+
+def _regulation(regulation: str, description: str, kind: str = "B") -> dict[str, str]:
+    return {
+        "regulationid": regulation,
+        "regulationtype": kind,
+        "regulationdesc": description,
+        "startdateregulation": "20150101",
+        "enddateregulation": "29991231",
+    }
+
+
+WEEKDAYS_NL = ("MAANDAG", "DINSDAG", "WOENSDAG", "DONDERDAG", "VRIJDAG")
+# Shaped after The Hague's zone 10 (areas T10, T10A, ...) in RDW open data.
+AREA_ROWS: dict[str, list[dict[str, Any]]] = {
+    AREA_REGULATIONS: [
+        _link("T10", "R08"),
+        _link("T10A", "R10"),
+        # An ended link is ignored.
+        _link("T10A", "R08", end="20200101000000"),
+        # Another zone whose id starts with the same digits.
+        _link("T100", "R99"),
+        # Only a day card: not listed.
+        _link("T10F", "DAY"),
+        # Linked from 1 March 2030 on: its hours apply from that date.
+        _link("T10G", "R20", start="20300301000000"),
+    ],
+    REGULATIONS: [
+        _regulation("R08", "ma/vr 9/17 2,75"),
+        _regulation("R10", "ma/vr 9/24 za 9/17 2,75"),
+        _regulation("R99", "ma/zo 0/24 2,75"),
+        _regulation("DAY", "dagkaart", kind="A"),
+        _regulation("R20", "ma/zo 10/20 2,75"),
+    ],
+    TIME_FRAMES: [
+        *_frames("R08", WEEKDAYS_NL, "900", "1700", "20150916000000"),
+        *_frames("R10", WEEKDAYS_NL, "900", "2400", "20150916000000"),
+        *_frames("R10", ("ZATERDAG",), "900", "1700", "20150916000000"),
+        *_frames("R99", (*WEEKDAYS_NL, "ZATERDAG", "ZONDAG"), "0", "2400", "20150916000000"),
+        *_frames("R20", (*WEEKDAYS_NL, "ZATERDAG", "ZONDAG"), "1000", "2000", "20150916000000"),
+    ],
+    FARE_PARTS: [
+        {
+            "farecalculationcode": "F275",
+            "amountfarepart": "0.04583333",
+            "startdatefarepart": "20250101",
+            "enddatefarepart": "29991231",
+        }
+    ],
+}
+
+
+async def test_areas_matching_the_pattern_have_their_basic_paid_hours() -> None:
+    open_data = _OpenData(AREA_ROWS)
+    rdw = RdwPaidParking(open_data, "518")
+
+    lookup = await rdw.paid_areas("T10", "T10[A-Z]?", TODAY, NOW)
+
+    assert lookup.status == "ok"
+    assert [area.area_id for area in lookup.areas] == ["T10", "T10A", "T10G"]
+    t10, t10a, t10g = lookup.areas
+    assert t10.regulations == ("ma/vr 9/17 2,75",)
+    assert t10.week(TODAY) == [*[["0900-1700"]] * 5, [], []]
+    assert t10a.regulations == ("ma/vr 9/24 za 9/17 2,75",)
+    assert t10a.week(TODAY) == [*[["0900-2400"]] * 5, ["0900-1700"], []]
+    # A future link: described, paid only from its own date.
+    assert t10g.regulations == ("ma/zo 10/20 2,75",)
+    assert t10g.minutes_on(TODAY) == []
+    assert t10g.minutes_on(date(2030, 3, 4)) == [(600, 1200)]
+    # One query per dataset; the regulations of other zones are not asked for.
+    assert [dataset for dataset, _ in open_data.queries] == [
+        AREA_REGULATIONS,
+        REGULATIONS,
+        TIME_FRAMES,
+        FARE_PARTS,
+    ]
+    assert open_data.queries[0][1]["$where"] == (
+        "areamanagerid='518' AND areaid like 'T10%' AND usageid='BETAALDP'"
+    )
+    assert "R99" not in open_data.queries[1][1]["$where"]
+
+
+async def test_area_windows_are_local_time() -> None:
+    lookup = await RdwPaidParking(_OpenData(AREA_ROWS), "518").paid_areas(
+        "T10", "T10[A-Z]?", TODAY, NOW
+    )
+
+    windows = lookup.areas[0].local_windows(TODAY, 6)
+
+    # Tuesday to Monday: five weekdays, 9:00-17:00 local time (UTC+1 in February).
+    assert len(windows) == 5
+    start, end = windows[0]
+    assert (start, end) == (
+        datetime(2030, 2, 19, 9, tzinfo=LOCAL_TZ),
+        datetime(2030, 2, 19, 17, tzinfo=LOCAL_TZ),
+    )
+    assert start.astimezone(UTC) == datetime(2030, 2, 19, 8, tzinfo=UTC)
+
+
+async def test_areas_are_cached_for_the_day_and_back_off_after_a_failure() -> None:
+    open_data = _OpenData(AREA_ROWS)
+    rdw = RdwPaidParking(open_data, "518")
+
+    await rdw.paid_areas("T10", "T10[A-Z]?", TODAY, NOW)
+    await rdw.paid_areas("T10", "T10[A-Z]?", TODAY, NOW + timedelta(hours=5))
+    assert len(open_data.queries) == 4
+
+    open_data.error = RateLimitError("Too many requests.")
+    tomorrow = TODAY + timedelta(days=1)
+    failed = await rdw.paid_areas("T10", "T10[A-Z]?", tomorrow, NOW + timedelta(days=1))
+    assert (failed.status, failed.areas, failed.error) == ("unavailable", (), "RateLimitError")
+
+    open_data.error = None
+    later = NOW + timedelta(days=1, minutes=30)
+    assert (await rdw.paid_areas("T10", "T10[A-Z]?", tomorrow, later)).status == "unavailable"
+    assert len(open_data.queries) == 5
+    after_backoff = NOW + timedelta(days=1, hours=1)
+    recovered = await rdw.paid_areas("T10", "T10[A-Z]?", tomorrow, after_backoff)
+    assert (recovered.status, recovered.error) == ("ok", None)
+
+
+async def test_no_matching_area_is_not_found() -> None:
+    rdw = RdwPaidParking(_OpenData({**AREA_ROWS, AREA_REGULATIONS: [_link("T100", "R99")]}), "518")
+
+    lookup = await rdw.paid_areas("T10", "T10[A-Z]?", TODAY, NOW)
+
+    assert (lookup.status, lookup.areas) == ("not_found", ())

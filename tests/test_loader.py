@@ -82,3 +82,30 @@ def test_reservation_target_selection_is_optional_and_restricted() -> None:
             loader_module._build_manifest(
                 _manifest_data(reservation_target_selection=invalid), "dummy"
             )
+
+
+def test_reservation_target_paid_hours_only_defaults_to_false_and_needs_targets() -> None:
+    assert (
+        loader_module._build_manifest(_manifest_data(), "dummy").reservation_target_paid_hours_only
+        is False
+    )
+    manifest = loader_module._build_manifest(
+        _manifest_data(
+            reservation_target_selection="list", reservation_target_paid_hours_only=True
+        ),
+        "dummy",
+    )
+    assert manifest.reservation_target_paid_hours_only is True
+    for invalid in ("true", 1, None):
+        with pytest.raises(ProviderError, match="reservation_target_paid_hours_only"):
+            loader_module._build_manifest(
+                _manifest_data(
+                    reservation_target_selection="list",
+                    reservation_target_paid_hours_only=invalid,
+                ),
+                "dummy",
+            )
+    with pytest.raises(ProviderError, match="requires reservation_target_selection"):
+        loader_module._build_manifest(
+            _manifest_data(reservation_target_paid_hours_only=True), "dummy"
+        )

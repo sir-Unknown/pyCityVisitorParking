@@ -136,7 +136,10 @@ backs off after failures; `PaidArea.local_windows()` expands a schedule over
 coming days in local time. Pass it `self._get_open_data_json`, which GETs
 public JSON without the provider's headers or credentials and records the
 requests for `diagnostics()`. Prefer it only where a machine or area identifier
-links the permit to an RDW area; see the Amsterdam and The Hague providers.
+links the permit to an RDW area; see the Amsterdam provider. RDW areas can be
+more than the municipality's own areas (for example rules for paying parkers
+only); when the municipality publishes its areas as open data, take the areas
+and their names from there and only the paid hours from RDW, as The Hague does.
 
 ## Reservation validation
 

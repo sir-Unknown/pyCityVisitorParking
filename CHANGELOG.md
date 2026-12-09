@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add the manifest capability `reservation_target_paid_hours_only` (boolean, default `false`), exposed as `ProviderInfo.reservation_target_paid_hours_only` and `BaseProvider.reservation_target_paid_hours_only`. When `true`, the reservation targets only choose which paid hours apply: `start_reservation()` validates a `reservation_target_id` against the list but does not send it, and `Reservation.reservation_target_id` may be `None`. It requires `reservation_target_selection`; the loader and the manifest schema reject it otherwise.
-- The Hague lists the parts of the permit's zone that have their own paid hours as reservation targets, with paid hours from RDW Open Data Parkeren ([#173](https://github.com/sir-Unknown/pyCityVisitorParking/issues/173)). The first target is the whole zone with the API's paid hours, which stays the default and `Permit.paid_hours`.
+- The Hague lists the parts of the permit's zone that have their own paid hours as reservation targets ([#173](https://github.com/sir-Unknown/pyCityVisitorParking/issues/173)): the parts and their names from the municipality's permit areas (Den Haag open data), their paid hours from RDW Open Data Parkeren, and parts with the same paid hours as one target. The first target is the whole zone with the API's paid hours, which stays the default and `Permit.paid_hours`.
 - The shared `provider.rdw` helper also looks up the paid parking schedules of areas whose id matches a pattern (`RdwPaidParking.paid_areas()`), cached per day with the same backoff as the parking machine lookup, and expands a schedule into local paid windows (`PaidArea.local_windows()`).
 
 ## 0.7.2

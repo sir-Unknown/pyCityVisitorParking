@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -11,9 +11,20 @@ import pytest
 from pycityvisitorparking.exceptions import AuthError, NetworkError, ProviderError, ValidationError
 from pycityvisitorparking.models import Balance, Favorite, PaidHoursBlock
 from pycityvisitorparking.provider.loader import ProviderManifest
-from pycityvisitorparking.provider.rdw import AREA_REGULATIONS, FARE_PARTS, REGULATIONS, TIME_FRAMES
+from pycityvisitorparking.provider.rdw import (
+    AREA_REGULATIONS,
+    FARE_PARTS,
+    REGULATIONS,
+    TIME_FRAMES,
+    PaidArea,
+    TimeFrame,
+)
 from pycityvisitorparking.provider.the_hague.api import Provider
-from pycityvisitorparking.provider.the_hague.const import PERMIT_MEDIA_TYPE_HEADER
+from pycityvisitorparking.provider.the_hague.const import (
+    MUNICIPAL_ZONES_URL,
+    PERMIT_MEDIA_TYPE_HEADER,
+)
+from pycityvisitorparking.provider.the_hague.zones import combined_name, describe
 
 
 class _DummySession:
@@ -491,17 +502,25 @@ class _RoutingSession:
         raise AssertionError(f"unexpected request {method} {url}")
 
 
+_MUNICIPAL = "municipal"
+
+
 class _OpenData:
+    """Public open data by dataset; the municipality's permit areas as ``municipal``."""
+
     def __init__(self, rows: dict[str, list[dict[str, Any]]]) -> None:
         self.rows = rows
         self.queries: list[tuple[str, Mapping[str, str]]] = []
-        self.error: Exception | None = None
+        self.failing: set[str] = set()
 
     async def __call__(self, url: str, params: Mapping[str, str]) -> Any:
-        dataset = url.rsplit("/", 1)[1].removesuffix(".json")
+        if url == MUNICIPAL_ZONES_URL:
+            dataset = _MUNICIPAL
+        else:
+            dataset = url.rsplit("/", 1)[1].removesuffix(".json")
         self.queries.append((dataset, params))
-        if self.error is not None:
-            raise self.error
+        if dataset in self.failing:
+            raise NetworkError("Network request failed.")
         return self.rows.get(dataset, [])
 
 
@@ -520,46 +539,79 @@ def _rdw_frames(regulation: str, days: tuple[str, ...], start: str, end: str):
     ]
 
 
+def _rdw_rows(links: tuple[tuple[str, str], ...]) -> dict[str, list[dict[str, Any]]]:
+    return {
+        AREA_REGULATIONS: [
+            {
+                "areaid": area,
+                "regulationid": regulation,
+                "usageid": "BETAALDP",
+                "startdatearearegulation": "20150916140051",
+                "enddatearearegulation": "29991231235959",
+            }
+            for area, regulation in links
+        ],
+        REGULATIONS: [
+            {
+                "regulationid": regulation,
+                "regulationtype": "B",
+                "regulationdesc": description,
+                "startdateregulation": "20150101",
+                "enddateregulation": "29991231",
+            }
+            for regulation, description in (
+                ("R08", "ma/vr 9/17 2,75"),
+                ("R08A", "ma/vr 9/24 2,75"),
+                ("R10", "ma/vr 9/24 za 9/17 2,75"),
+                ("R14", "ma/vr 9/17 max 120 min 2,75"),
+                ("R64", "ma/za 10/17 max 180 min 2,70"),
+                ("R99", "ma/zo 0/24 2,75"),
+            )
+        ],
+        TIME_FRAMES: [
+            *_rdw_frames("R08", _WEEKDAYS_NL, "900", "1700"),
+            *_rdw_frames("R08A", _WEEKDAYS_NL, "900", "2400"),
+            *_rdw_frames("R10", _WEEKDAYS_NL, "900", "2400"),
+            *_rdw_frames("R10", ("ZATERDAG",), "900", "1700"),
+            *_rdw_frames("R14", _WEEKDAYS_NL, "900", "1700"),
+            *_rdw_frames("R64", (*_WEEKDAYS_NL, "ZATERDAG"), "1000", "1700"),
+            *_rdw_frames("R99", (*_WEEKDAYS_NL, "ZATERDAG", "ZONDAG"), "0", "2400"),
+        ],
+        FARE_PARTS: [
+            {
+                "farecalculationcode": "F275",
+                "amountfarepart": "0.04583333",
+                "startdatefarepart": "20150101",
+                "enddatefarepart": "29991231",
+            }
+        ],
+    }
+
+
 _WEEKDAYS_NL = ("MAANDAG", "DINSDAG", "WOENSDAG", "DONDERDAG", "VRIJDAG")
-# Zone 10 in RDW open data, trimmed to two of its parts and a zone 100.
+# Zone 10 as published: RDW has paid parking areas T10B and T10D for paying
+# parkers that are no permit areas, and an area T100 of another zone.
 _ZONE_ROWS: dict[str, list[dict[str, Any]]] = {
-    AREA_REGULATIONS: [
-        {
-            "areaid": area,
-            "regulationid": regulation,
-            "usageid": "BETAALDP",
-            "startdatearearegulation": "20150916140051",
-            "enddatearearegulation": "29991231235959",
-        }
-        for area, regulation in (("T10A", "R10"), ("T10", "R08"), ("T100", "R99"))
-    ],
-    REGULATIONS: [
-        {
-            "regulationid": regulation,
-            "regulationtype": "B",
-            "regulationdesc": description,
-            "startdateregulation": "20150101",
-            "enddateregulation": "29991231",
-        }
-        for regulation, description in (
-            ("R08", "ma/vr 9/17 2,75"),
-            ("R10", "ma/vr 9/24 za 9/17 2,75"),
-            ("R99", "ma/zo 0/24 2,75"),
+    **_rdw_rows(
+        (
+            ("T10", "R08"),
+            ("T10A", "R10"),
+            ("T10B", "R14"),
+            ("T10C", "R10"),
+            ("T10D", "R64"),
+            ("T10E", "R08A"),
+            ("T100", "R99"),
         )
-    ],
-    TIME_FRAMES: [
-        *_rdw_frames("R08", _WEEKDAYS_NL, "900", "1700"),
-        *_rdw_frames("R10", _WEEKDAYS_NL, "900", "2400"),
-        *_rdw_frames("R10", ("ZATERDAG",), "900", "1700"),
-        *_rdw_frames("R99", (*_WEEKDAYS_NL, "ZATERDAG", "ZONDAG"), "0", "2400"),
-    ],
-    FARE_PARTS: [
-        {
-            "farecalculationcode": "F275",
-            "amountfarepart": "0.04583333",
-            "startdatefarepart": "20150101",
-            "enddatefarepart": "29991231",
-        }
+    ),
+    _MUNICIPAL: [
+        {"code": "10", "naam": "Benoordenhout"},
+        {"code": "10E", "naam": "Benoordenhout - Zuid"},
+        {"code": "10A", "naam": "Benoordenhout - van Hoytemastraat"},
+        {"code": "10A", "naam": "Benoordenhout - van Hoytemastraat"},
+        {"code": "10C", "naam": "Benoordenhout - Weissenbruchstraat"},
+        # A permit area without a paid parking area is left out.
+        {"code": "10F", "naam": "Benoordenhout - Nieuw"},
+        {"code": "100", "naam": "Elders"},
     ],
 }
 
@@ -595,21 +647,29 @@ def _zone_provider(
     provider._logged_in = True
     provider._now = lambda: NOW
     open_data = _OpenData(_ZONE_ROWS)
+    provider._zone_names.fetch_json = open_data
     provider._rdw.fetch_json = open_data
     return provider, session, open_data
 
 
 @pytest.mark.asyncio
-async def test_reservation_targets_are_the_zone_then_its_parts() -> None:
+async def test_reservation_targets_are_the_zone_then_its_named_parts() -> None:
     provider, _session, open_data = _zone_provider()
 
     permit = await provider.get_permit()
     targets = await provider.list_reservation_targets()
 
+    # The municipality's permit areas with their names; parts with the same paid
+    # hours are one target. T10B and T10D are no permit areas.
     assert [(t.id, t.name, t.description) for t in targets] == [
         ("10", "Benoordenhout - Zone 10", None),
-        ("T10", "10", "ma/vr 9/17 2,75"),
-        ("T10A", "10A", "ma/vr 9/24 za 9/17 2,75"),
+        ("T10", "Benoordenhout", "ma–vr 9–17"),
+        (
+            "T10A+T10C",
+            "Benoordenhout - van Hoytemastraat, Weissenbruchstraat",
+            "ma–vr 9–24, za 9–17",
+        ),
+        ("T10E", "Benoordenhout - Zuid", "ma–vr 9–24"),
     ]
     # The whole zone keeps the API's wide window, also the permit's paid hours.
     assert (
@@ -618,19 +678,23 @@ async def test_reservation_targets_are_the_zone_then_its_parts() -> None:
         == [PaidHoursBlock("2024-01-01T08:00:00Z", "2024-01-01T23:00:00Z")]
     )
     # Monday 1 January 2024 and the 14 days after it, in UTC.
-    t10, t10a = targets[1].paid_hours, targets[2].paid_hours
+    t10, t10a_c = targets[1].paid_hours, targets[2].paid_hours
     assert t10[0] == PaidHoursBlock("2024-01-01T08:00:00Z", "2024-01-01T16:00:00Z")
     assert len(t10) == 11
-    assert PaidHoursBlock("2024-01-06T08:00:00Z", "2024-01-06T16:00:00Z") in t10a
-    assert len(t10a) == 13
-    # Asked for The Hague's areas of zone 10 only.
-    assert open_data.queries[0][1]["$where"] == (
+    assert PaidHoursBlock("2024-01-06T08:00:00Z", "2024-01-06T16:00:00Z") in t10a_c
+    assert len(t10a_c) == 13
+    # Asked for zone 10 only: the municipality's codes and The Hague's RDW areas.
+    queries = dict(open_data.queries)
+    assert queries[_MUNICIPAL]["where"] == 'startswith(code,"10")'
+    assert queries[AREA_REGULATIONS]["$where"] == (
         "areamanagerid='518' AND areaid like 'T10%' AND usageid='BETAALDP'"
     )
     assert provider.diagnostics()["summary"]["parking_zones"] == {
         "zone": "10",
-        "status": "ok",
-        "areas": 2,
+        "names": "ok",
+        "paid_hours": "ok",
+        "parts_without_paid_hours": 1,
+        "targets": 3,
     }
 
 
@@ -646,26 +710,38 @@ async def test_fetch_all_reads_the_account_once_and_open_data_once_a_day() -> No
     account_calls = [call for call in session.calls if call["url"].endswith("/account/0")]
     assert len(account_calls) == 2
     assert (permit.id, reservations, favorites) == ("9", [], [])
-    assert [target.id for target in targets] == ["10", "T10", "T10A"]
-    assert len(open_data.queries) == 4
+    assert [target.id for target in targets] == ["10", "T10", "T10A+T10C", "T10E"]
+    # One municipal request and four RDW requests a day.
+    assert len(open_data.queries) == 5
 
 
+@pytest.mark.parametrize(
+    ("failing", "statuses"),
+    [
+        (_MUNICIPAL, {"names": "unavailable", "paid_hours": "ok"}),
+        (AREA_REGULATIONS, {"names": "ok", "paid_hours": "unavailable"}),
+    ],
+)
 @pytest.mark.asyncio
-async def test_without_open_data_only_the_zone_is_a_target() -> None:
+async def test_without_either_open_data_source_only_the_zone_is_a_target(
+    failing: str, statuses: dict[str, str]
+) -> None:
     provider, _session, open_data = _zone_provider()
-    open_data.error = NetworkError("Network request failed.")
+    open_data.failing.add(failing)
 
     targets = await provider.list_reservation_targets()
+    asked = len(open_data.queries)
     await provider.list_reservation_targets()
 
     assert [target.id for target in targets] == ["10"]
-    # Not asked again before the backoff ends.
-    assert len(open_data.queries) == 1
+    # The failed source is not asked again before the backoff ends.
+    assert [dataset for dataset, _ in open_data.queries[asked:]].count(failing) == 0
     assert provider.diagnostics()["summary"]["parking_zones"] == {
         "zone": "10",
-        "status": "unavailable",
-        "error": "NetworkError",
-        "areas": 0,
+        **statuses,
+        ("names_error" if failing == _MUNICIPAL else "paid_hours_error"): "NetworkError",
+        "parts_without_paid_hours": 0,
+        "targets": 0,
     }
 
 
@@ -677,8 +753,11 @@ async def test_account_without_zone_has_no_targets() -> None:
     assert open_data.queries == []
 
 
+@pytest.mark.parametrize("target_id", ["T10A+T10C", "T10E"])
 @pytest.mark.asyncio
-async def test_start_reservation_validates_the_target_but_does_not_send_it() -> None:
+async def test_start_reservation_validates_the_target_but_does_not_send_it(
+    target_id: str,
+) -> None:
     reservation = {
         "id": "abc",
         "name": "AB12CD",
@@ -691,14 +770,15 @@ async def test_start_reservation_validates_the_target_but_does_not_send_it() -> 
     )
     start = datetime(2024, 1, 1, 10, tzinfo=UTC)
 
-    with pytest.raises(ValidationError):
-        await provider.start_reservation(
-            "AB12CD", start, start + timedelta(hours=1), reservation_target_id="T99"
-        )
+    for unknown in ("T10B", "T10A"):
+        with pytest.raises(ValidationError):
+            await provider.start_reservation(
+                "AB12CD", start, start + timedelta(hours=1), reservation_target_id=unknown
+            )
     assert not [call for call in session.calls if call["method"] == "POST"]
 
     result = await provider.start_reservation(
-        "AB12CD", start, start + timedelta(hours=1), reservation_target_id="T10A"
+        "AB12CD", start, start + timedelta(hours=1), reservation_target_id=target_id
     )
 
     [post] = [call for call in session.calls if call["method"] == "POST"]
@@ -707,14 +787,14 @@ async def test_start_reservation_validates_the_target_but_does_not_send_it() -> 
 
 
 @pytest.mark.asyncio
-async def test_single_digit_zone_matches_the_two_digit_areas() -> None:
+async def test_single_digit_zone_matches_the_two_digit_codes_and_areas() -> None:
     account = {**_ZONE_ACCOUNT, "zone": {**_ZONE_ACCOUNT["zone"], "id": 1, "name": "Zone 1"}}
     provider, _session, open_data = _zone_provider({"/api/account/0": account})
     open_data.rows = {
-        **_ZONE_ROWS,
-        AREA_REGULATIONS: [
-            {**row, "areaid": row["areaid"].replace("T10", "T01")}
-            for row in _ZONE_ROWS[AREA_REGULATIONS]
+        **_rdw_rows((("T01", "R08"), ("T01A", "R10"), ("T010", "R99"))),
+        _MUNICIPAL: [
+            {"code": "01", "naam": "Centrum"},
+            {"code": "01A", "naam": "Centrum - Kernwinkelstraten"},
         ],
     }
 
@@ -722,7 +802,29 @@ async def test_single_digit_zone_matches_the_two_digit_areas() -> None:
 
     assert [(target.id, target.name) for target in targets] == [
         ("1", "Zone 1"),
-        ("T01", "01"),
-        ("T01A", "01A"),
+        ("T01", "Centrum"),
+        ("T01A", "Centrum - Kernwinkelstraten"),
     ]
-    assert "areaid like 'T01%'" in open_data.queries[0][1]["$where"]
+    queries = dict(open_data.queries)
+    assert queries[_MUNICIPAL]["where"] == 'startswith(code,"01") or startswith(code,"1")'
+    assert "areaid like 'T01%'" in queries[AREA_REGULATIONS]["$where"]
+
+
+def test_zone_names_join_their_shared_part_once() -> None:
+    assert combined_name(["A - b", "A - c"]) == "A - b, c"
+    assert combined_name(["A", "A - c"]) == "A, A - c"
+    assert combined_name(["A - b", "B - c"]) == "A - b, B - c"
+    assert combined_name(["A - b"]) == "A - b"
+
+
+def test_zone_description_groups_days_and_joins_touching_windows() -> None:
+    frames = (
+        *(TimeFrame(day, 540, 1080, date(2020, 1, 1), None) for day in range(5)),
+        *(TimeFrame(day, 1080, 1440, date(2020, 1, 1), None) for day in range(5)),
+        TimeFrame(5, 0, 120, date(2020, 1, 1), None),
+        TimeFrame(5, 570, 1440, date(2020, 1, 1), None),
+    )
+    area = PaidArea("T01G", (), frames)
+
+    assert describe(area, date(2024, 1, 3)) == "ma–vr 9–24, za 0–2 en 9:30–24"
+    assert describe(PaidArea("T00", (), ()), date(2024, 1, 3)) == "geen betaald parkeren"

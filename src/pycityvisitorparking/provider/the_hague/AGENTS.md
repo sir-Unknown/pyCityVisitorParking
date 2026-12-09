@@ -15,5 +15,7 @@ This file supplements the shared provider guidance in
 - PV error codes from 400 responses are mapped to readable `ProviderError` messages.
 - Default `api_uri` is `/api` when omitted.
 - Reservation targets only choose paid hours (`reservation_target_paid_hours_only`):
-  the whole zone first, then the zone's parts from RDW open data; a target id is
-  validated but never sent to the API.
+  the whole zone first, then the zone's parts: names from the municipality's
+  permit areas, paid hours from RDW, equal paid hours merged into one target; a
+  target id is validated but never sent to the API. Never parse the
+  municipality's free text hours (`werkingstijden`).

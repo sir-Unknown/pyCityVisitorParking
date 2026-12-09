@@ -127,16 +127,24 @@ def paid_minutes(area: PaidArea, first_day: date, days: int) -> tuple[tuple[int,
 
 
 def combined_name(names: Sequence[str]) -> str:
-    """Join names, the shared part before `` - `` once: ``A - b, c``."""
+    """Join names, the shared part before `` - `` once.
+
+    ``A - b`` and ``A - c`` give ``A - b, c``; when one of them is the bare shared
+    name, ``A`` and ``A - c`` give ``A, c``. Names without a shared part are
+    joined as they are.
+    """
     parts = [name.partition(" - ") for name in names]
     head = parts[0][0]
-    if len(names) > 1 and all(separator and first == head for first, separator, _ in parts):
-        return f"{head} - " + ", ".join(rest for _, _, rest in parts)
-    return ", ".join(names)
+    if len(names) == 1 or any(first != head for first, _, _ in parts):
+        return ", ".join(names)
+    rests = [rest for _, separator, rest in parts if separator]
+    if len(rests) < len(names):
+        return ", ".join([head, *rests])
+    return f"{head} - " + ", ".join(rests)
 
 
 def describe(area: PaidArea, today: date) -> str:
-    """Describe the paid hours of the week from ``today`` in short Dutch: ``ma–vr 9–24``."""
+    """Describe the paid hours of the week from ``today`` in short Dutch: ``ma-vr 9-24``."""
     by_weekday = {
         day.weekday(): _joined(area.minutes_on(day))
         for day in (today + timedelta(days=offset) for offset in range(7))
@@ -149,8 +157,8 @@ def describe(area: PaidArea, today: date) -> str:
         while last + 1 < 7 and week[last + 1] == week[first]:
             last += 1
         if week[first]:
-            days = _DAY_NAMES[first] if first == last else f"{_DAY_NAMES[first]}–{_DAY_NAMES[last]}"
-            hours = " en ".join(f"{_hour(start)}–{_hour(end)}" for start, end in week[first])
+            days = _DAY_NAMES[first] if first == last else f"{_DAY_NAMES[first]}-{_DAY_NAMES[last]}"
+            hours = " en ".join(f"{_hour(start)}-{_hour(end)}" for start, end in week[first])
             parts.append(f"{days} {hours}")
         first = last + 1
     return ", ".join(parts) or "geen betaald parkeren"

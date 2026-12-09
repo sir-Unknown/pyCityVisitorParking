@@ -90,8 +90,6 @@ select = ["E", "F", "I", "UP", "B", "RUF"]
 ignore = [
   "E501", # let ruff format handle line length
 ]
-# The en dash of time ranges in Dutch schedule texts ("ma–vr 9–17").
-allowed-confusables = ["–"]
 
 # ----------------------------
 # Pyright configuration

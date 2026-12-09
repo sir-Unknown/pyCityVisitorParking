@@ -663,13 +663,13 @@ async def test_reservation_targets_are_the_zone_then_its_named_parts() -> None:
     # hours are one target. T10B and T10D are no permit areas.
     assert [(t.id, t.name, t.description) for t in targets] == [
         ("10", "Benoordenhout - Zone 10", None),
-        ("T10", "Benoordenhout", "ma–vr 9–17"),
+        ("T10", "Benoordenhout", "ma-vr 9-17"),
         (
             "T10A+T10C",
             "Benoordenhout - van Hoytemastraat, Weissenbruchstraat",
-            "ma–vr 9–24, za 9–17",
+            "ma-vr 9-24, za 9-17",
         ),
-        ("T10E", "Benoordenhout - Zuid", "ma–vr 9–24"),
+        ("T10E", "Benoordenhout - Zuid", "ma-vr 9-24"),
     ]
     # The whole zone keeps the API's wide window, also the permit's paid hours.
     assert (
@@ -812,7 +812,8 @@ async def test_single_digit_zone_matches_the_two_digit_codes_and_areas() -> None
 
 def test_zone_names_join_their_shared_part_once() -> None:
     assert combined_name(["A - b", "A - c"]) == "A - b, c"
-    assert combined_name(["A", "A - c"]) == "A, A - c"
+    assert combined_name(["A", "A - c", "A - d"]) == "A, c, d"
+    assert combined_name(["A - c", "A"]) == "A, c"
     assert combined_name(["A - b", "B - c"]) == "A - b, B - c"
     assert combined_name(["A - b"]) == "A - b"
 
@@ -826,5 +827,5 @@ def test_zone_description_groups_days_and_joins_touching_windows() -> None:
     )
     area = PaidArea("T01G", (), frames)
 
-    assert describe(area, date(2024, 1, 3)) == "ma–vr 9–24, za 0–2 en 9:30–24"
+    assert describe(area, date(2024, 1, 3)) == "ma-vr 9-24, za 0-2 en 9:30-24"
     assert describe(PaidArea("T00", (), ()), date(2024, 1, 3)) == "geen betaald parkeren"

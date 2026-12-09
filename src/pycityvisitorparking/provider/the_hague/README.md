@@ -92,9 +92,10 @@ hours apply. `list_reservation_targets()` returns:
    are no permit areas (such as `T10B` and `T10D`, rules for paying parkers) are
    not listed. Parts with the same paid hours are one target: `id` is their
    area ids joined with `+` (`T10A+T10C`), `name` their municipal names with
-   the shared part once (`Benoordenhout - van Hoytemastraat, Weissenbruchstraat`),
+   the shared part once (`Benoordenhout - van Hoytemastraat, Weissenbruchstraat`;
+   with the bare shared name among them `Centrum, Zoutmanstraat - ...`),
    and `description` a short Dutch text generated from the paid hours of the
-   coming week (`ma–vr 9–24, za 9–17`). Sorted by code.
+   coming week (`ma-vr 9-24, za 9-17`). Sorted by code.
 
 Both sources are read once per local day (one municipal and four RDW requests)
 and not again for an hour after a failure; without either only the whole zone

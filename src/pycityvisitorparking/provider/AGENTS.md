@@ -53,8 +53,10 @@
 - Validate `manifest.json` against:
   `src/pycityvisitorparking/provider/manifest.schema.json`
 - ❌ Avoid imports or side effects when defining the manifest.
-* Use integration-provided `base_url` and `api_uri` to build request URLs.
-* ❌ Do not embed municipality base URLs in provider code or manifests.
+- Use integration-provided `base_url` and `api_uri` for the provider's parking API.
+  Do not hardcode that API's base URL in provider code or manifests.
+- Official public datasets are separate sources. Keep their endpoints inside the
+  library and read them with `_get_open_data_json()` so no credentials are sent.
 
 ✅ **Export the Provider class without side effects**
 - Export a class named `Provider` from `<provider_id>/__init__.py`.

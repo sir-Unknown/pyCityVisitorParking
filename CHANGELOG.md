@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add the manifest capability `reservation_target_paid_hours_only` (boolean, default `false`), exposed as `ProviderInfo.reservation_target_paid_hours_only` and `BaseProvider.reservation_target_paid_hours_only`. When `true`, the reservation targets only choose which paid hours apply: `start_reservation()` validates a `reservation_target_id` against the list but does not send it, and `Reservation.reservation_target_id` may be `None`. It requires `reservation_target_selection`; the loader and the manifest schema reject it otherwise.
+- The shared `provider.rdw` helper also looks up the paid parking schedules of areas whose id matches a pattern (`RdwPaidParking.paid_areas()`), cached per day with the same backoff as the parking machine lookup, and expands a schedule into local paid windows (`PaidArea.local_windows()`).
+
 ## 0.7.2
 
 - `BaseProvider.diagnostics()` is shorter and more concrete ([#172](https://github.com/sir-Unknown/pyCityVisitorParking/issues/172)). It takes `detail`: the default `"brief"` returns one entry per request (method and redacted path) with `count`, `first_at` and `last_at`. `responses` now holds the latest successful response of each request instead of individual requests, and the new `failures` holds the latest failure of each request, kept separately so routine refreshes never push a failure out. Each keeps the 20 most recently seen requests, and lists outside the provider's safe fields keep one item. `detail="full"` returns the previous content: the latest 20 individual requests with three list items. Any other `detail` raises `ValidationError`. In both views `summary.requests` reports how many requests were made and failed, failures per `error_code` (or error type when there is none) and when a request last succeeded and failed; providers must not use the `requests` key in their own summary. The `diagnostics entry` debug log line is unchanged.

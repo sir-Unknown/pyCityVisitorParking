@@ -761,22 +761,16 @@ class Provider(BaseProvider):
                 summary["error"] = lookup.error
             return summary, None
         area = lookup.area
-        entries: list[tuple[PaidHoursBlock, bool]] = []
-        for offset in range(_PAID_HOURS_DAYS + 1):
-            day = today + timedelta(days=offset)
-            midnight = datetime.combine(day, time(), tzinfo=_LOCAL_TZ)
-            for start, end in area.minutes_on(day):
-                start_local = midnight + timedelta(minutes=start)
-                end_local = midnight + timedelta(minutes=end)
-                entries.append(
-                    (
-                        PaidHoursBlock(
-                            start_time=self._format_utc_timestamp(start_local),
-                            end_time=self._format_utc_timestamp(end_local),
-                        ),
-                        True,
-                    )
-                )
+        entries = [
+            (
+                PaidHoursBlock(
+                    start_time=self._format_utc_timestamp(start_local),
+                    end_time=self._format_utc_timestamp(end_local),
+                ),
+                True,
+            )
+            for start_local, end_local in area.local_windows(today, _PAID_HOURS_DAYS)
+        ]
         summary = {
             "status": "ok",
             "area": area.area_id,

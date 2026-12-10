@@ -43,6 +43,7 @@ class ProviderManifest:
     reservation_update_fields: tuple[str, ...]
     balance_units: tuple[str, ...] = ()
     reservation_target_selection: str | None = None
+    reservation_target_paid_hours_only: bool = False
 
 
 @dataclass(slots=True)
@@ -137,6 +138,16 @@ def _build_manifest(data: dict, folder_name: str) -> ProviderManifest:
             "Provider manifest reservation_target_selection must be one of: "
             f"{', '.join(sorted(_RESERVATION_TARGET_SELECTIONS))}."
         )
+    paid_hours_only = capabilities.get("reservation_target_paid_hours_only", False)
+    if not isinstance(paid_hours_only, bool):
+        raise ProviderError(
+            "Provider manifest reservation_target_paid_hours_only must be a boolean."
+        )
+    if paid_hours_only and reservation_target_selection is None:
+        raise ProviderError(
+            "Provider manifest reservation_target_paid_hours_only requires "
+            "reservation_target_selection."
+        )
     return ProviderManifest(
         id=provider_id,
         name=name,
@@ -144,6 +155,7 @@ def _build_manifest(data: dict, folder_name: str) -> ProviderManifest:
         reservation_update_fields=reservation_update_fields,
         balance_units=balance_units,
         reservation_target_selection=reservation_target_selection,
+        reservation_target_paid_hours_only=paid_hours_only,
     )
 
 
@@ -226,6 +238,7 @@ def list_providers(
             reservation_update_fields=manifest.reservation_update_fields,
             balance_units=manifest.balance_units,
             reservation_target_selection=manifest.reservation_target_selection,
+            reservation_target_paid_hours_only=manifest.reservation_target_paid_hours_only,
         )
         for manifest in load_manifests(refresh=refresh, cache_ttl=cache_ttl)
     ]

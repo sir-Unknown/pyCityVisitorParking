@@ -8,7 +8,7 @@
 #   4. Build from the tagged commit, verify the artifacts, and publish to PyPI.
 #
 # Responsibility split:
-#   - release-drafter.yml prepares release drafts and notes.
+#   - Releases and their notes are written by hand from a tag.
 #   - ci.yml validates pull requests, main, and release tags.
 #   - This workflow publishes an already tagged and validated release.
 #

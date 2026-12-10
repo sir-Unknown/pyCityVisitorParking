@@ -41,11 +41,11 @@
 
 Do not push release tags before the local checks and artifact validation pass.
 
-✅ **Use Release Drafter as a draft aid, not as the release source of truth**
-- Release Drafter keeps a draft GitHub release up to date from merged pull requests.
-- Review and edit the generated notes before publishing.
-- The final published release must still be created from the real git tag you intend to publish.
-- If the draft release points at the wrong commit, retarget it to the release tag before publishing.
+✅ **Write release notes by hand**
+- No tool drafts releases: nothing creates a draft on `main` pushes, so a release exists only when you create it from a tag.
+- Create the GitHub release as a draft from the real git tag you intend to publish: `gh release create vX.Y.Z --verify-tag --draft --notes-file <file>`.
+- Write the notes from the `CHANGELOG.md` section of the version, or use GitHub's `--generate-notes` and edit the result.
+- Review the notes and publish only when the maintainer asks for it.
 
 ✅ **Current release flow**
 1. Update docs and changelogs on the release commit.
@@ -66,7 +66,7 @@ Do not push release tags before the local checks and artifact validation pass.
 - Number betas sequentially (`b1`, `b2`, ...). Fix problems with a new beta; never reuse or move a published beta tag.
 - Keep the changelog entries under `Unreleased` for betas. Move them into the versioned section only for the stable release.
 - Tag the head of the feature branch's pull request; there is no long-lived beta branch. The tag may be created on the commit of an open pull request, as long as `CI` passed for that exact commit. Tag pushes also run `CI`.
-- Create the tag the same way as a stable tag, then create the GitHub release as a draft pre-release (`gh release create vX.Y.ZbN --verify-tag --prerelease --draft`). Publish it only when the maintainer asks for it. `Release Drafter` only drafts stable releases.
+- Create the tag the same way as a stable tag, then create the GitHub release as a draft pre-release (`gh release create vX.Y.ZbN --verify-tag --prerelease --draft`). Publish it only when the maintainer asks for it.
 - The top of the release notes states what the beta is for (for example "test the Rotterdam provider"), which pull request it is built from, and what is known to be untested.
 - The `Release` workflow publishes betas through the same `pypi` environment, which requires manual approval.
 - Pip and uv do not install betas by default. Test with `pip install --pre pycityvisitorparking==X.Y.ZbN`.
@@ -87,7 +87,7 @@ Do not push release tags before the local checks and artifact validation pass.
 
 ✅ **Understand what GitHub Actions does**
 - `CI` runs on pull requests, pushes to `main`, manual dispatch, and tags matching `v*`.
-- `Release Drafter` updates the stable draft release on `main` pushes.
+- No workflow drafts releases; releases are created by hand from a tag.
 - `Release` runs when a GitHub release is published and can also be run manually for an existing tag via `workflow_dispatch`.
 - The publish workflow:
   - validates that the requested tag matches `vX.Y.Z` or `vX.Y.ZbN`

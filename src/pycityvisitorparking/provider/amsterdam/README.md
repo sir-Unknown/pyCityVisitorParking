@@ -86,6 +86,7 @@ provider exposes the machine as a reservation target with
 - `end_reservation`
 - `list_favorites`
 - `add_favorite`
+- `update_favorite`
 - `remove_favorite`
 
 ## Mapping notes
@@ -204,8 +205,8 @@ Mapping table (based on `amsterdam.json` sample):
 - Rejected credentials raise `AuthError`.
 - An unknown `machine_number`, or one outside the permit's zones, raises
   `ValidationError`.
-- Reservation updates other than `end_time`, and favorite updates, raise
-  `ProviderError` with `error_code=not_supported`.
+- Reservation updates other than `end_time` raise `ProviderError` with
+  `error_code=not_supported`.
 
 ## Time handling
 
@@ -233,7 +234,9 @@ characters.
   session is not guaranteed to become active. This path is untested.
 
 - Reservation updates only support changing `end_time`.
-- Favorite updates are not supported.
+- The portal has no favorite edit endpoint: `update_favorite` removes the old
+  favorite and adds the new one. The input is validated first, but if the portal
+  refuses the add, the old favorite is gone. The favorite gets a new id.
 
 ## Links
 

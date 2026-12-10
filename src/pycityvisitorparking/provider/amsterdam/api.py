@@ -17,6 +17,7 @@ import aiohttp
 from ...exceptions import (
     AuthError,
     ErrorCode,
+    NotFoundError,
     ProviderError,
     ServiceUnavailableError,
     ValidationError,
@@ -499,7 +500,15 @@ class Provider(BaseProvider):
     async def add_favorite(self, license_plate: str, name: str | None = None) -> Favorite:
         """Add a favorite."""
         self._plogger.operation_started("add_favorite")
-        normalized_plate = self._normalize_license_plate(license_plate)
+        favorite = await self._add_favorite(self._normalize_license_plate(license_plate), name)
+        self._plogger.operation_completed("add_favorite")
+        return favorite
+
+    async def _add_favorite(
+        self,
+        normalized_plate: str,
+        name: str | None,
+    ) -> Favorite:
         payload = {
             "vrn": normalized_plate,
             "description": name or "",
@@ -517,10 +526,10 @@ class Provider(BaseProvider):
             favorite = self._select_favorite(
                 await self.list_favorites(),
                 license_plate=normalized_plate,
+                name=name,
             )
         if favorite is None:
             raise ProviderError("Favorite was not returned by the provider.")
-        self._plogger.operation_completed("add_favorite")
         return favorite
 
     async def _update_favorite_native(
@@ -529,10 +538,30 @@ class Provider(BaseProvider):
         license_plate: str | None = None,
         name: str | None = None,
     ) -> Favorite:
-        """Native favorite update implementation."""
-        raise ProviderError(
-            "Favorite updates are not supported.", error_code=ErrorCode.NOT_SUPPORTED
+        """Update a favorite.
+
+        The portal has no edit endpoint: the old favorite is removed and the new
+        one added. The input is validated before anything is removed; if the
+        portal then refuses the add, the old favorite is gone. The favorite gets
+        a new id.
+        """
+        favorite_id_value = self._require_id(favorite_id, "favorite_id")
+        current = next(
+            (item for item in await self.list_favorites() if item.id == favorite_id_value),
+            None,
         )
+        if current is None:
+            raise NotFoundError("Favorite was not found.")
+        new_plate = (
+            self._normalize_license_plate(license_plate)
+            if license_plate is not None
+            else current.license_plate
+        )
+        new_name = name if name is not None else current.name
+        await self.remove_favorite(current.id)
+        favorite = await self._add_favorite(new_plate, new_name)
+        self._plogger.operation_completed("update_favorite")
+        return favorite
 
     async def remove_favorite(self, favorite_id: str) -> None:
         """Remove a favorite."""
@@ -1307,11 +1336,13 @@ class Provider(BaseProvider):
         favorites: list[Favorite],
         *,
         license_plate: str,
+        name: str | None = None,
     ) -> Favorite | None:
-        for favorite in favorites:
-            if favorite.license_plate == license_plate:
-                return favorite
-        return None
+        matches = [favorite for favorite in favorites if favorite.license_plate == license_plate]
+        if name:
+            named = [favorite for favorite in matches if favorite.name == name]
+            matches = named or matches
+        return matches[0] if matches else None
 
     def _parse_provider_timestamp(self, value: str) -> str:
         try:

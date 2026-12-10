@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support `update_favorite` for `license_plate` and `name`. Previously the integration could only add a favorite with the new plate, which left the old one in the portal. The portal has no edit endpoint, so the old favorite is removed and the new one added; the favorite gets a new id.
+
 ## 0.7.2
 
 - Fix: when RDW registers a parking machine in another area from a future date, the current area's paid hours apply until that date, and the new area's from then on.

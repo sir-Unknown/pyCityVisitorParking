@@ -43,6 +43,8 @@ Recommended endpoints:
 - `add_favorite`
 - `update_favorite`
 - `remove_favorite`
+- `list_reservation_targets` / `get_reservation_target`
+- `fetch_all` (one account request for the permit and the targets)
 
 ## Migration notes
 
@@ -55,14 +57,54 @@ Recommended endpoints:
 
 - `Permit.id` uses `Account.id`.
 - `Permit.balances` holds one `MINUTE` balance from `Account.debit_minutes`.
-- `Permit.paid_hours` is empty because the public API does not expose
-  paid hours. When the account has no `zone_validity` list, the provider reads
+- `Permit.paid_hours` holds the API's paid window for the whole zone. When the
+  account has no `zone_validity` list, the provider reads
   `zone.start_time`/`zone.end_time` as the paid hours if available and logs one
-  debug line with the raw type/count and the fallback timestamps.
+  debug line with the raw type/count and the fallback timestamps. The paid hours
+  of the zone's parts are reservation targets (see below).
 - If an undocumented `zone_validity` list is present, entries with `is_free`
   set to `true` are filtered out.
-- Reservations map directly to `Reservation` fields.
+- Reservations map directly to `Reservation` fields; `reservation_target_id` is
+  always `None`.
 - Favorites map directly to `Favorite` fields.
+
+## Reservation targets: parking zones
+
+The API reports one paid window for the whole permit zone (`Account.zone`), while
+the municipality splits a zone into parts with their own paid hours. The manifest
+sets `reservation_target_selection: "list"` and
+`reservation_target_paid_hours_only: true`: the targets only choose which paid
+hours apply. `list_reservation_targets()` returns:
+
+1. The whole zone: `id` is `zone.id` (for example `10`), `name` is `zone.name`
+   (for example `Benoordenhout - Zone 10`), and `paid_hours` equals
+   `Permit.paid_hours`. This is the default; its window is wide and therefore safe.
+2. The parts of the zone, from public open data (no credentials sent). The
+   municipality's permit areas (Den Haag open data, dataset
+   `parkeervergunninggebieden`) give the parts and their names: codes equal to
+   the zone or the zone followed by one letter (`10`, `10A`, ..., not `100`; a
+   numeric code matches with and without a leading zero, so zone `1` matches
+   `01` and `01A`). Their free text hours are not used. The paid hours come
+   from the paid parking area `T<code>` in RDW Open Data Parkeren (area manager
+   `518`, numeric codes with two digits: `T01A`): its basic paid parking
+   regulation's time frames with a fare above zero, for today and the next 14
+   days, in UTC. A permit area without an RDW area is left out; RDW areas that
+   are no permit areas (such as `T10B` and `T10D`, rules for paying parkers) are
+   not listed. Parts with the same paid hours are one target: `id` is their
+   area ids joined with `+` (`T10A+T10C`), `name` their municipal names with
+   the shared part once (`Benoordenhout - van Hoytemastraat, Weissenbruchstraat`;
+   with the bare shared name among them `Centrum, Zoutmanstraat - ...`).
+   Targets are sorted by code. Consumers can format `paid_hours` in their own language.
+
+Both sources are read once per local day (one municipal and four RDW requests)
+and not again for an hour after a failure; without either only the whole zone
+is listed. An account without a zone has no targets. `start_reservation()`
+checks a `reservation_target_id` against this list (`ValidationError`
+otherwise) and books the reservation for the account's zone as before; the id
+is not sent. `diagnostics()` shows the public fields of these requests, and its
+summary holds `parking_zones` with the zone, the status of both sources
+(`names`, `paid_hours`), the number of parts without paid hours and the number
+of targets.
 
 ## Time handling
 
@@ -86,6 +128,12 @@ characters.
   messages.
 - A "start now" reservation is sent with the current time (D1); this is not
   verified against the live backend.
+- Zone parts are found by the API's zone code (verified for zone `10`). The
+  municipality and RDW write zones below 10 with a leading zero (`01`, `T01`);
+  whether the API reports those zones as `1` or `01` is not verified (both
+  match).
+- A part's description and merging follow the paid hours in RDW; the
+  municipality's own text of the hours may differ.
 
 ## Design decisions
 

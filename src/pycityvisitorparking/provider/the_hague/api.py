@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Mapping
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime
 from typing import Any
 
 import aiohttp
@@ -17,17 +18,28 @@ from ...models import (
     PaidHoursBlock,
     Permit,
     Reservation,
+    ReservationTarget,
 )
 from ..base import BaseProvider
 from ..loader import ProviderManifest
+from ..rdw import LOCAL_TZ, PaidArea, RdwPaidParking
 from .const import (
     ACCOUNT_ENDPOINT,
     DEFAULT_API_URI,
     DEFAULT_HEADERS,
     FAVORITE_ENDPOINT,
+    PAID_HOURS_DAYS,
     PERMIT_MEDIA_TYPE_HEADER,
+    RDW_AREA_MANAGER_ID,
     RESERVATION_ENDPOINT,
     SESSION_ENDPOINT,
+)
+from .zones import (
+    MunicipalZones,
+    combined_name,
+    paid_minutes,
+    rdw_area_id,
+    rdw_area_query,
 )
 
 _ERROR_CODE_RE = re.compile(r"^[a-z0-9_]+$")
@@ -56,8 +68,28 @@ _ERROR_MESSAGES = {
 class Provider(BaseProvider):
     """Provider for The Hague visitor parking."""
 
-    # Paid hours, zone and balance of the account.
-    _DIAGNOSTICS_SAFE_KEYS = frozenset({"debit_minutes", "zone", "zone_validity"})
+    # Paid hours, zone and balance of the account. The remaining keys are public
+    # open data: RDW areas, regulations, time frames and fares, and the
+    # municipality's permit area codes and names.
+    _DIAGNOSTICS_SAFE_KEYS = frozenset(
+        {
+            "amountfarepart",
+            "areaid",
+            "code",
+            "daytimeframe",
+            "debit_minutes",
+            "endtimetimeframe",
+            "farecalculationcode",
+            "naam",
+            "regulationdesc",
+            "regulationid",
+            "regulationtype",
+            "starttimetimeframe",
+            "usageid",
+            "zone",
+            "zone_validity",
+        }
+    )
 
     def __init__(
         self,
@@ -83,6 +115,10 @@ class Provider(BaseProvider):
         self._credentials: dict[str, str] | None = None
         self._permit_media_type_id: str | None = None
         self._logged_in = False
+        # The parts of the account's zone: names from the municipality's open data,
+        # paid parking areas from the national parking register (RDW open data).
+        self._zone_names = MunicipalZones(self._get_open_data_json)
+        self._rdw = RdwPaidParking(self._get_open_data_json, RDW_AREA_MANAGER_ID)
 
     async def login(
         self,
@@ -136,6 +172,34 @@ class Provider(BaseProvider):
         self._plogger.operation_completed("list_reservations", count=len(reservations))
         return reservations
 
+    async def list_reservation_targets(self) -> list[ReservationTarget]:
+        """Return the account's zone, then its parts with their own paid hours.
+
+        See ``_reservation_targets``. The targets only choose which paid hours
+        apply; a reservation is booked for the account's zone either way.
+        """
+        self._plogger.operation_started("list_reservation_targets")
+        account = await self._request_json("GET", ACCOUNT_ENDPOINT, allow_reauth=True)
+        targets = await self._reservation_targets(account, self._map_permit(account))
+        self._plogger.operation_completed("list_reservation_targets", count=len(targets))
+        return targets
+
+    async def fetch_all(
+        self,
+        reservation_target_ids: Sequence[str] = (),
+    ) -> tuple[Permit, list[Reservation], list[Favorite], list[ReservationTarget]]:
+        """Return permit, reservations, favorites and targets; the account is read once."""
+        account, reservations, favorites = await asyncio.gather(
+            self._request_json("GET", ACCOUNT_ENDPOINT, allow_reauth=True),
+            self.list_reservations(),
+            self.list_favorites(),
+        )
+        permit = self._map_permit(account)
+        targets = await self._with_reservation_targets(
+            await self._reservation_targets(account, permit), reservation_target_ids
+        )
+        return permit, reservations, favorites, targets
+
     async def start_reservation(
         self,
         license_plate: str,
@@ -146,7 +210,7 @@ class Provider(BaseProvider):
     ) -> Reservation:
         """Start a reservation for a license plate."""
         self._plogger.operation_started("start_reservation")
-        self._validate_reservation_target_id(reservation_target_id)
+        target_id = self._validate_reservation_target_id(reservation_target_id)
         start_dt, end_dt = self._validate_reservation_times(
             start_time,
             end_time,
@@ -160,6 +224,9 @@ class Provider(BaseProvider):
         start_time_value = self._format_utc_timestamp(start_dt)
         end_time_value = self._format_utc_timestamp(end_dt)
         normalized_plate = self._normalize_license_plate(license_plate)
+        if target_id is not None:
+            # The target only chooses the paid hours; the API books the account's zone.
+            await self.get_reservation_target(target_id)
         name_value = name or normalized_plate
         # The API requires a name; default to the normalized plate when omitted.
         payload = {
@@ -367,6 +434,85 @@ class Provider(BaseProvider):
                     end,
                 )
         return self._filter_paid_hours(entries)
+
+    async def _reservation_targets(
+        self, account: dict[str, Any], permit: Permit
+    ) -> list[ReservationTarget]:
+        """Return the account's zone, then its parts with their own paid hours.
+
+        The API reports one paid window for the whole zone (``Permit.paid_hours``),
+        which is the first and default target, with the zone's id and name. The
+        zone's parts are the municipality's permit areas whose code is the zone's,
+        optionally followed by one letter, with their municipal names; their paid
+        hours are those of the RDW paid parking area ``T<code>``. A part without one
+        is left out. Parts with the same paid hours are one target. Without either
+        source only the zone is listed; an account without a zone has no targets.
+        """
+        zone = account.get("zone")
+        raw_id = zone.get("id") if isinstance(zone, dict) else None
+        zone_id = (
+            str(raw_id).strip()
+            if isinstance(raw_id, str | int) and not isinstance(raw_id, bool)
+            else ""
+        )
+        if not zone_id or not isinstance(zone, dict):
+            self._diagnostics_summary["parking_zones"] = {"status": "no_zone", "targets": 0}
+            return []
+        raw_name = zone.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else zone_id
+        targets = [ReservationTarget(id=zone_id, name=name, paid_hours=permit.paid_hours)]
+        summary: dict[str, Any] = {"zone": zone_id}
+        code = zone_id.upper()
+        if not (code.isascii() and code.isalnum()):
+            summary["status"] = "not_applicable"
+            self._diagnostics_summary["parking_zones"] = summary
+            return targets
+        today = self._now().astimezone(LOCAL_TZ).date()
+        names = await self._zone_names.names(code, today, self._now())
+        areas = await self._rdw.paid_areas(*rdw_area_query(code), today, self._now())
+        for key, lookup in (("names", names), ("paid_hours", areas)):
+            summary[key] = lookup.status
+            if lookup.error:
+                summary[f"{key}_error"] = lookup.error
+        groups: dict[tuple[tuple[int, int], ...], list[tuple[str, PaidArea]]] = {}
+        missing = 0
+        if "unavailable" not in (names.status, areas.status):
+            by_id = {area.area_id: area for area in areas.areas}
+            used: set[str] = set()
+            for part_code, part_name in names.names.items():
+                area = by_id.get(rdw_area_id(part_code))
+                if area is None:
+                    missing += 1
+                elif area.area_id not in used:
+                    used.add(area.area_id)
+                    schedule = paid_minutes(area, today, PAID_HOURS_DAYS)
+                    groups.setdefault(schedule, []).append((part_name, area))
+            if missing:
+                self._plogger.debug("zone parts without paid hours in open data: %d", missing)
+        targets.extend(self._part_target(group, today) for group in groups.values())
+        summary["parts_without_paid_hours"] = missing
+        summary["targets"] = len(targets) - 1
+        self._diagnostics_summary["parking_zones"] = summary
+        return targets
+
+    def _part_target(self, group: list[tuple[str, PaidArea]], today: date) -> ReservationTarget:
+        """Return one target for zone parts with the same paid hours."""
+        area = group[0][1]
+        entries = [
+            (
+                PaidHoursBlock(
+                    start_time=self._format_utc_timestamp(start),
+                    end_time=self._format_utc_timestamp(end),
+                ),
+                True,
+            )
+            for start, end in area.local_windows(today, PAID_HOURS_DAYS)
+        ]
+        return ReservationTarget(
+            id="+".join(part.area_id for _, part in group),
+            name=combined_name([part_name for part_name, _ in group]),
+            paid_hours=self._filter_paid_hours(entries),
+        )
 
     def _map_reservation_list(self, data: Any) -> list[Reservation]:
         if data is None:

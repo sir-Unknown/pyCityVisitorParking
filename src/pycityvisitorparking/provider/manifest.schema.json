@@ -44,8 +44,18 @@
           "type": "string",
           "enum": ["list", "free_input"],
           "description": "How start_reservation lets the caller choose a reservation target. \"list\": only ids from list_reservation_targets() are accepted. \"free_input\": the provider also accepts other ids it can resolve itself. When omitted, the provider has no target choice and rejects a reservation_target_id."
+        },
+        "reservation_target_paid_hours_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when the reservation targets only choose which paid hours apply: start_reservation validates the target id but does not send it to the provider, and Reservation.reservation_target_id may be null. Requires reservation_target_selection."
         }
       },
+      "if": {
+        "properties": { "reservation_target_paid_hours_only": { "const": true } },
+        "required": ["reservation_target_paid_hours_only"]
+      },
+      "then": { "required": ["reservation_target_selection"] },
       "additionalProperties": false
     }
   },

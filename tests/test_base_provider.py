@@ -140,6 +140,7 @@ def _manifest(
     favorite_update_fields: tuple[str, ...] = (),
     reservation_update_fields: tuple[str, ...] = (),
     reservation_target_selection: str | None = None,
+    reservation_target_paid_hours_only: bool = False,
 ) -> ProviderManifest:
     return ProviderManifest(
         id="dummy",
@@ -147,6 +148,7 @@ def _manifest(
         favorite_update_fields=favorite_update_fields,
         reservation_update_fields=reservation_update_fields,
         reservation_target_selection=reservation_target_selection,
+        reservation_target_paid_hours_only=reservation_target_paid_hours_only,
     )
 
 
@@ -627,6 +629,13 @@ async def test_reservation_targets_default_to_none_and_show_in_info() -> None:
     plain = _DummyProvider(_SequenceSession([]), _manifest(), base_url="https://e.com")
     assert await plain.list_reservation_targets() == []
     assert plain.info.reservation_target_selection is None
+    assert plain.info.reservation_target_paid_hours_only is False
+    paid_hours_only = _DummyProvider(
+        _SequenceSession([]),
+        _manifest(reservation_target_selection="list", reservation_target_paid_hours_only=True),
+        base_url="https://e.com",
+    )
+    assert paid_hours_only.info.reservation_target_paid_hours_only is True
     free = _DummyProvider(
         _SequenceSession([]),
         _manifest(reservation_target_selection="free_input"),

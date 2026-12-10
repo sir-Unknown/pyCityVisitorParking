@@ -55,3 +55,39 @@ def test_manifest_schema_restricts_reservation_target_selection(value: str, vali
     else:
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(instance=manifest, schema=schema)
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "valid"),
+    [
+        (
+            {"reservation_target_selection": "list", "reservation_target_paid_hours_only": True},
+            True,
+        ),
+        ({"reservation_target_paid_hours_only": False}, True),
+        ({"reservation_target_paid_hours_only": True}, False),
+        (
+            {"reservation_target_selection": "list", "reservation_target_paid_hours_only": "yes"},
+            False,
+        ),
+    ],
+)
+def test_manifest_schema_restricts_reservation_target_paid_hours_only(
+    capabilities: dict[str, object], valid: bool
+) -> None:
+    root = resources.files("pycityvisitorparking.provider")
+    schema = json.loads((root / "manifest.schema.json").read_text(encoding="utf-8"))
+    manifest = {
+        "id": "targets",
+        "name": "Targets",
+        "capabilities": {
+            "favorite_update_fields": [],
+            "reservation_update_fields": [],
+            **capabilities,
+        },
+    }
+    if valid:
+        jsonschema.validate(instance=manifest, schema=schema)
+    else:
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(instance=manifest, schema=schema)

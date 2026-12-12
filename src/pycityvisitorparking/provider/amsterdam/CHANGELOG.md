@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.4
+
+- Favorite edits create and confirm the replacement before removing the original. A rejected replacement no longer deletes the original.
+
 ## 0.7.3
 
 - Support `update_favorite` for `license_plate` and `name`. Previously the integration could only add a favorite with the new plate, which left the old one in the portal. The portal has no edit endpoint, so the old favorite is removed and the new one added; the favorite gets a new id.

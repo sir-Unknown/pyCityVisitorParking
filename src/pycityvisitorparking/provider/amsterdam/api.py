@@ -508,6 +508,8 @@ class Provider(BaseProvider):
         self,
         normalized_plate: str,
         name: str | None,
+        *,
+        existing_ids: frozenset[str] = frozenset(),
     ) -> Favorite:
         payload = {
             "vrn": normalized_plate,
@@ -522,11 +524,12 @@ class Provider(BaseProvider):
         )
         # The portal checks only `code: 201` and re-reads the list; so do we.
         favorite = self._complete_favorite(data)
-        if favorite is None:
+        if favorite is None or favorite.id in existing_ids:
             favorite = self._select_favorite(
                 await self.list_favorites(),
                 license_plate=normalized_plate,
                 name=name,
+                existing_ids=existing_ids,
             )
         if favorite is None:
             raise ProviderError("Favorite was not returned by the provider.")
@@ -538,16 +541,11 @@ class Provider(BaseProvider):
         license_plate: str | None = None,
         name: str | None = None,
     ) -> Favorite:
-        """Update a favorite.
-
-        The portal has no edit endpoint: the old favorite is removed and the new
-        one added. The input is validated before anything is removed; if the
-        portal then refuses the add, the old favorite is gone. The favorite gets
-        a new id.
-        """
+        """Create and confirm the replacement before removing the old favorite."""
         favorite_id_value = self._require_id(favorite_id, "favorite_id")
+        favorites = await self.list_favorites()
         current = next(
-            (item for item in await self.list_favorites() if item.id == favorite_id_value),
+            (item for item in favorites if item.id == favorite_id_value),
             None,
         )
         if current is None:
@@ -557,9 +555,15 @@ class Provider(BaseProvider):
             if license_plate is not None
             else current.license_plate
         )
-        new_name = name if name is not None else current.name
+        new_name = name.strip() if name is not None else current.name
+        if new_plate == current.license_plate and new_name == current.name:
+            return current
+        favorite = await self._add_favorite(
+            new_plate,
+            new_name,
+            existing_ids=frozenset(item.id for item in favorites),
+        )
         await self.remove_favorite(current.id)
-        favorite = await self._add_favorite(new_plate, new_name)
         self._plogger.operation_completed("update_favorite")
         return favorite
 
@@ -1337,8 +1341,13 @@ class Provider(BaseProvider):
         *,
         license_plate: str,
         name: str | None = None,
+        existing_ids: frozenset[str],
     ) -> Favorite | None:
-        matches = [favorite for favorite in favorites if favorite.license_plate == license_plate]
+        matches = [
+            favorite
+            for favorite in favorites
+            if favorite.id not in existing_ids and favorite.license_plate == license_plate
+        ]
         if name:
             named = [favorite for favorite in matches if favorite.name == name]
             matches = named or matches

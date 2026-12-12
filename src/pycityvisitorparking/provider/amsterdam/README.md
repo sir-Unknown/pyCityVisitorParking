@@ -234,9 +234,12 @@ characters.
   session is not guaranteed to become active. This path is untested.
 
 - Reservation updates only support changing `end_time`.
-- The portal has no favorite edit endpoint: `update_favorite` removes the old
-  favorite and adds the new one. The input is validated first, but if the portal
-  refuses the add, the old favorite is gone. The favorite gets a new id.
+- The portal has no favorite edit endpoint. `update_favorite` creates a
+  replacement with a new ID and checks that it exists before removing the old
+  favorite. If the portal refuses the replacement (for example, if it does not
+  accept two favorites with the same plate during a rename), the old favorite
+  stays. If the portal refuses to remove the old favorite, both remain; check
+  the list and remove the old one if the replacement is correct.
 
 ## Links
 

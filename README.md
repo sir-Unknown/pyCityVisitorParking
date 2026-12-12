@@ -279,6 +279,12 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+Some providers replace a favorite rather than editing it in place. Use the ID
+of the returned favorite for subsequent changes. Amsterdam creates the
+replacement before removing the original, so a rejected replacement leaves the
+original intact. If removal fails after creation, list the favorites before
+retrying; both may be present.
+
 ---
 
 ## Error handling

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.4
+
+- Amsterdam: a rejected favorite edit no longer deletes the original. The replacement is created and confirmed first.
+
 ## 0.7.3
 
 - Amsterdam: `update_favorite` is supported (`favorite_update_fields` is now `license_plate` and `name`). The old favorite is replaced by a new one, with a new id.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
@@ -43,6 +44,10 @@ from .zones import (
 )
 
 _ERROR_CODE_RE = re.compile(r"^[a-z0-9_]+$")
+_PV_CODE_RE = re.compile(r"^pv\d{1,4}$")
+# One word of an error text: anything between spaces, quotes and JSON or HTML syntax.
+_TEXT_WORD_RE = re.compile(r"[^\s\"'<>,:;{}\[\]()=]+")
+_PERSONAL_WORD_RE = re.compile(r"[\d@]")
 _ERROR_MESSAGES = {
     "pv19": "License plate not found",
     "pv20": "You have an invalid permit type",
@@ -682,7 +687,7 @@ class Provider(BaseProvider):
                     raise ProviderError(message, error_code=ErrorCode.PROVIDER_REJECTED)
             if response.status == 429:
                 self._plogger.response_status(response.status)
-                raise AuthError("Authentication failed.")
+                raise await self._refused_error(response, kwargs.get("auth"))
             self._plogger.response_status(response.status)
             self._raise_for_status(response)
             if expect_json:
@@ -739,6 +744,72 @@ class Provider(BaseProvider):
         if message:
             return f"Provider error {code}: {message}"
         return f"Provider error {code}."
+
+    async def _refused_error(
+        self, response: aiohttp.ClientResponse, auth: aiohttp.BasicAuth | None
+    ) -> AuthError:
+        """Return the error for a 429, which the API answers to wrong credentials.
+
+        It may answer the same to too many requests. What tells the two apart is not
+        known, so the error names the API's own error code and Retry-After, and the
+        debug log has the text of the answer without personal data.
+        """
+        try:
+            text = await response.text()
+        except aiohttp.ClientError, TimeoutError, ValueError:
+            # The status alone already means the request was refused.
+            text = ""
+        retry_after = response.headers.get("Retry-After")
+        self._plogger.debug(
+            "refused with status 429: content-type=%s retry-after=%s body=%s",
+            response.headers.get("Content-Type"),
+            retry_after,
+            self._mask_error_text(text, auth) or "(empty)",
+        )
+        return AuthError(
+            f"Authentication failed (status 429, code {self._safe_error_code(text)}, "
+            f"retry-after {retry_after or 'none'}).",
+            detail="Authentication failed.",
+        )
+
+    def _safe_error_code(self, text: str) -> str:
+        """Return the API error code in a response body, for logs and errors.
+
+        Only a code of the API's own format is returned: another value could be
+        text about the user.
+        """
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return "none"
+        if not isinstance(data, dict):
+            return "none"
+        raw = data.get("description") or data.get("Description")
+        if not isinstance(raw, str) or not raw.strip():
+            return "none"
+        code = self._normalize_error_code(raw)
+        return code if code in _ERROR_MESSAGES or _PV_CODE_RE.match(code) else "unknown"
+
+    def _mask_error_text(self, text: str, auth: aiohttp.BasicAuth | None) -> str:
+        """Return an error text for the debug log, without personal data.
+
+        The credentials in use are masked, and every word with a digit or an ``@``:
+        license plates, account numbers, email addresses. Known API error codes and
+        words without digits stay readable.
+        """
+        secrets = {str((self._credentials or {}).get(key, "")) for key in ("username", "password")}
+        if auth is not None:
+            secrets |= {auth.login, auth.password}
+        for secret in sorted(filter(None, secrets), key=len, reverse=True):
+            text = re.sub(re.escape(secret), "***", text, flags=re.IGNORECASE)
+
+        def mask_word(match: re.Match[str]) -> str:
+            word = match[0]
+            if self._normalize_error_code(word) in _ERROR_MESSAGES:
+                return word
+            return "***" if _PERSONAL_WORD_RE.search(word) else word
+
+        return self._plogger.summarize_text(_TEXT_WORD_RE.sub(mask_word, text))
 
     async def _error_message_from_response(self, response: aiohttp.ClientResponse) -> str | None:
         try:

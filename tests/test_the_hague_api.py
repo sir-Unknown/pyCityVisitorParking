@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -191,22 +192,24 @@ async def test_login_429_error_names_the_api_code(
 
 
 @pytest.mark.asyncio
-async def test_login_429_logs_the_answer_without_personal_data(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize("as_json", [True, False])
+async def test_login_429_never_logs_the_text_of_the_answer(
+    caplog: pytest.LogCaptureFixture, as_json: bool
 ) -> None:
-    """The text that tells the causes apart stays, everything personal is masked."""
+    """Known phrases tell the causes apart; everything else may be personal."""
+    password = 'my"secret'
+    text = f"Rate limit is exceeded for Jansen, plate AB-12-CD, {password}"
+    body = json.dumps({"message": text, "password": password}) if as_json else text
     error, log = await _refused_login(
-        caplog,
-        '{"description":"pv111","message":"Rate limit is exceeded for SecretUser / hunter, '
-        'plate AB-12-CD, account 123456, mail jan@example.com"}',
-        headers={"Retry-After": "60"},
+        caplog, body, password=password, headers={"Retry-After": "60"}
     )
 
     assert "retry-after 60" in str(error)
-    assert "Rate limit is exceeded for *** / ***, plate ***, account ***, mail ***" in log
-    assert '"description":"pv111"' in log
-    for personal in ("secretuser", "hunter", "ab-12", "123456", "jan@"):
+    assert "'rate limit'" in log
+    assert ("'message': '<str:" in log) is as_json
+    for personal in ("jansen", "ab-12", "secret"):
         assert personal not in log.lower()
+        assert personal not in str(error).lower()
 
 
 @pytest.mark.asyncio

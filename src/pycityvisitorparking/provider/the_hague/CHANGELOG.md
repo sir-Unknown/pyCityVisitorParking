@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- A request refused with HTTP 429 still raises `AuthError`, but its message now holds the API's error code and the `Retry-After` header. The debug log also shows the text of the answer, with the credentials and every word with a digit or `@` masked. The API answers 429 to wrong credentials and possibly to too many requests; this shows whether the two can be told apart.
+## 0.7.5
+
+- A request refused with HTTP 429 still raises `AuthError`, but its message now holds the API's error code and the `Retry-After` header. The debug log also shows the structure of the answer, with values only by type, and which known phrases (such as `rate limit` or `credentials`) it contains. The API answers 429 to wrong credentials and possibly to too many requests; this shows whether the two can be told apart.
 
 ## 0.7.3
 

@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- The Hague: the error for a request refused with HTTP 429 names the API's error code and the `Retry-After` header, and the debug log shows the text of the answer without personal data. This shows whether wrong credentials can be told apart from too many requests; both still raise `AuthError`.
+## 0.7.5
+
+- The Hague: the error for a request refused with HTTP 429 names the API's error code and the `Retry-After` header, and the debug log shows the structure of the answer and the known phrases in it, never its text. This shows whether wrong credentials can be told apart from too many requests; both still raise `AuthError`.
 
 ## 0.7.4
 

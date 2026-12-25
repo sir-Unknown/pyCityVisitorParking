@@ -22,6 +22,7 @@ from ...models import (
     ReservationTarget,
 )
 from ..base import BaseProvider
+from ..diagnostics import sanitize
 from ..loader import ProviderManifest
 from ..rdw import LOCAL_TZ, PaidArea, RdwPaidParking
 from .const import (
@@ -45,9 +46,22 @@ from .zones import (
 
 _ERROR_CODE_RE = re.compile(r"^[a-z0-9_]+$")
 _PV_CODE_RE = re.compile(r"^pv\d{1,4}$")
-# One word of an error text: anything between spaces, quotes and JSON or HTML syntax.
-_TEXT_WORD_RE = re.compile(r"[^\s\"'<>,:;{}\[\]()=]+")
-_PERSONAL_WORD_RE = re.compile(r"[\d@]")
+# Phrases that tell why a request was refused. The log names the ones an answer
+# contains and never the answer's own text, which may hold personal data.
+_REFUSAL_PHRASES = (
+    "rate limit",
+    "too many",
+    "try again",
+    "blocked",
+    "locked",
+    "credentials",
+    "password",
+    "veel verzoeken",
+    "later opnieuw",
+    "geblokkeerd",
+    "inloggegevens",
+    "wachtwoord",
+)
 _ERROR_MESSAGES = {
     "pv19": "License plate not found",
     "pv20": "You have an invalid permit type",
@@ -687,7 +701,7 @@ class Provider(BaseProvider):
                     raise ProviderError(message, error_code=ErrorCode.PROVIDER_REJECTED)
             if response.status == 429:
                 self._plogger.response_status(response.status)
-                raise await self._refused_error(response, kwargs.get("auth"))
+                raise await self._refused_error(response)
             self._plogger.response_status(response.status)
             self._raise_for_status(response)
             if expect_json:
@@ -745,43 +759,43 @@ class Provider(BaseProvider):
             return f"Provider error {code}: {message}"
         return f"Provider error {code}."
 
-    async def _refused_error(
-        self, response: aiohttp.ClientResponse, auth: aiohttp.BasicAuth | None
-    ) -> AuthError:
+    async def _refused_error(self, response: aiohttp.ClientResponse) -> AuthError:
         """Return the error for a 429, which the API answers to wrong credentials.
 
         It may answer the same to too many requests. What tells the two apart is not
         known, so the error names the API's own error code and Retry-After, and the
-        debug log has the text of the answer without personal data.
+        debug log has the structure of the answer and the known phrases in it.
         """
         try:
             text = await response.text()
         except aiohttp.ClientError, TimeoutError, ValueError:
             # The status alone already means the request was refused.
             text = ""
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = text
         retry_after = response.headers.get("Retry-After")
+        lowered = text.casefold()
         self._plogger.debug(
-            "refused with status 429: content-type=%s retry-after=%s body=%s",
+            "refused with status 429: content-type=%s retry-after=%s body=%s phrases=%s",
             response.headers.get("Content-Type"),
             retry_after,
-            self._mask_error_text(text, auth) or "(empty)",
+            sanitize(data, frozenset()),
+            [phrase for phrase in _REFUSAL_PHRASES if phrase in lowered],
         )
         return AuthError(
-            f"Authentication failed (status 429, code {self._safe_error_code(text)}, "
+            f"Authentication failed (status 429, code {self._safe_error_code(data)}, "
             f"retry-after {retry_after or 'none'}).",
             detail="Authentication failed.",
         )
 
-    def _safe_error_code(self, text: str) -> str:
+    def _safe_error_code(self, data: Any) -> str:
         """Return the API error code in a response body, for logs and errors.
 
         Only a code of the API's own format is returned: another value could be
         text about the user.
         """
-        try:
-            data = json.loads(text)
-        except ValueError:
-            return "none"
         if not isinstance(data, dict):
             return "none"
         raw = data.get("description") or data.get("Description")
@@ -789,27 +803,6 @@ class Provider(BaseProvider):
             return "none"
         code = self._normalize_error_code(raw)
         return code if code in _ERROR_MESSAGES or _PV_CODE_RE.match(code) else "unknown"
-
-    def _mask_error_text(self, text: str, auth: aiohttp.BasicAuth | None) -> str:
-        """Return an error text for the debug log, without personal data.
-
-        The credentials in use are masked, and every word with a digit or an ``@``:
-        license plates, account numbers, email addresses. Known API error codes and
-        words without digits stay readable.
-        """
-        secrets = {str((self._credentials or {}).get(key, "")) for key in ("username", "password")}
-        if auth is not None:
-            secrets |= {auth.login, auth.password}
-        for secret in sorted(filter(None, secrets), key=len, reverse=True):
-            text = re.sub(re.escape(secret), "***", text, flags=re.IGNORECASE)
-
-        def mask_word(match: re.Match[str]) -> str:
-            word = match[0]
-            if self._normalize_error_code(word) in _ERROR_MESSAGES:
-                return word
-            return "***" if _PERSONAL_WORD_RE.search(word) else word
-
-        return self._plogger.summarize_text(_TEXT_WORD_RE.sub(mask_word, text))
 
     async def _error_message_from_response(self, response: aiohttp.ClientResponse) -> str | None:
         try:

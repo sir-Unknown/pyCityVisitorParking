@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.5
+
+- A request refused with HTTP 429 still raises `AuthError`, but its message now holds the API's error code and the `Retry-After` header. The debug log also shows the structure of the answer, with values only by type, and which known phrases (such as `rate limit` or `credentials`) it contains. The API answers 429 to wrong credentials and possibly to too many requests; this shows whether the two can be told apart.
+
 ## 0.7.3
 
 - The parts of the permit's zone with their own paid hours are reservation targets (`reservation_target_selection: "list"`, `reservation_target_paid_hours_only: true`) ([#173](https://github.com/sir-Unknown/pyCityVisitorParking/issues/173)). The parts and their names come from the municipality's permit areas (Den Haag open data, codes `<zone>` and `<zone><letter>`), their paid hours from RDW Open Data Parkeren (area manager `518`, area `T<code>`); parts with the same paid hours are one target with a combined name. Consumers can format the structured paid hours in their own language. RDW areas that are no permit areas (such as `T10B`, `T10D`) are not listed. The whole zone, with the API's paid hours, is listed first and stays the default; without either open data source it is the only target. `start_reservation()` checks a `reservation_target_id` against the list and does not send it to the API.

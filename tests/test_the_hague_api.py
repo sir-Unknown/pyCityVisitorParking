@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -147,6 +148,85 @@ async def test_login_429_raises_auth_error() -> None:
     )
     with pytest.raises(AuthError):
         await provider.login(username="wrong", password="creds")
+
+
+async def _refused_login(
+    caplog: pytest.LogCaptureFixture,
+    body: str,
+    *,
+    username: str = "secretuser",
+    password: str = "Hunter",
+    headers: dict[str, str] | None = None,
+) -> tuple[AuthError, str]:
+    """Return the error and the debug log of a login refused with a 429."""
+    response = _FakeResponse(None, status=429, text_data=body)
+    response.headers = headers or {}
+    provider = _provider_with_session(_SequenceSession([response]))
+    with caplog.at_level(logging.DEBUG), pytest.raises(AuthError) as err:
+        await provider.login(username=username, password=password)
+    return err.value, caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ('{"description": "PV0111"}', "pv111"),
+        ('{"description": "pv200"}', "pv200"),
+        # Matches the general code format, but may be an account number.
+        ('{"description": "123456"}', "unknown"),
+        ('{"description": 12}', "none"),
+        ('["pv111"]', "none"),
+        ("<html>Too Many Requests</html>", "none"),
+        ("", "none"),
+    ],
+)
+async def test_login_429_error_names_the_api_code(
+    caplog: pytest.LogCaptureFixture, body: str, code: str
+) -> None:
+    """The code reaches the error only when it is one of the API's own codes."""
+    error, _log = await _refused_login(caplog, body)
+
+    assert str(error) == f"Authentication failed (status 429, code {code}, retry-after none)."
+    assert error.detail == "Authentication failed."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_json", [True, False])
+async def test_login_429_never_logs_the_text_of_the_answer(
+    caplog: pytest.LogCaptureFixture, as_json: bool
+) -> None:
+    """Known phrases tell the causes apart; everything else may be personal."""
+    password = 'my"secret'
+    text = f"Rate limit is exceeded for Jansen, plate AB-12-CD, {password}"
+    body = json.dumps({"message": text, "password": password}) if as_json else text
+    error, log = await _refused_login(
+        caplog, body, password=password, headers={"Retry-After": "60"}
+    )
+
+    assert "retry-after 60" in str(error)
+    assert "'rate limit'" in log
+    assert ("'message': '<str:" in log) is as_json
+    for personal in ("jansen", "ab-12", "secret"):
+        assert personal not in log.lower()
+        assert personal not in str(error).lower()
+
+
+@pytest.mark.asyncio
+async def test_login_429_with_unreadable_body_is_still_an_auth_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection lost while reading the body must not repeat the login."""
+    response = _FakeResponse(None, status=429)
+
+    async def _broken_text() -> str:
+        raise aiohttp.ClientPayloadError("cut off")
+
+    monkeypatch.setattr(response, "text", _broken_text)
+    session = _SequenceSession([response])
+    with pytest.raises(AuthError):
+        await _provider_with_session(session).login(username="user", password="pass")
+    assert len(session.calls) == 1
 
 
 @pytest.mark.asyncio

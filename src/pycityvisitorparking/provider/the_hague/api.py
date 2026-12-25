@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
@@ -21,6 +22,7 @@ from ...models import (
     ReservationTarget,
 )
 from ..base import BaseProvider
+from ..diagnostics import sanitize
 from ..loader import ProviderManifest
 from ..rdw import LOCAL_TZ, PaidArea, RdwPaidParking
 from .const import (
@@ -43,6 +45,23 @@ from .zones import (
 )
 
 _ERROR_CODE_RE = re.compile(r"^[a-z0-9_]+$")
+_PV_CODE_RE = re.compile(r"^pv\d{1,4}$")
+# Phrases that tell why a request was refused. The log names the ones an answer
+# contains and never the answer's own text, which may hold personal data.
+_REFUSAL_PHRASES = (
+    "rate limit",
+    "too many",
+    "try again",
+    "blocked",
+    "locked",
+    "credentials",
+    "password",
+    "veel verzoeken",
+    "later opnieuw",
+    "geblokkeerd",
+    "inloggegevens",
+    "wachtwoord",
+)
 _ERROR_MESSAGES = {
     "pv19": "License plate not found",
     "pv20": "You have an invalid permit type",
@@ -682,7 +701,7 @@ class Provider(BaseProvider):
                     raise ProviderError(message, error_code=ErrorCode.PROVIDER_REJECTED)
             if response.status == 429:
                 self._plogger.response_status(response.status)
-                raise AuthError("Authentication failed.")
+                raise await self._refused_error(response)
             self._plogger.response_status(response.status)
             self._raise_for_status(response)
             if expect_json:
@@ -739,6 +758,51 @@ class Provider(BaseProvider):
         if message:
             return f"Provider error {code}: {message}"
         return f"Provider error {code}."
+
+    async def _refused_error(self, response: aiohttp.ClientResponse) -> AuthError:
+        """Return the error for a 429, which the API answers to wrong credentials.
+
+        It may answer the same to too many requests. What tells the two apart is not
+        known, so the error names the API's own error code and Retry-After, and the
+        debug log has the structure of the answer and the known phrases in it.
+        """
+        try:
+            text = await response.text()
+        except aiohttp.ClientError, TimeoutError, ValueError:
+            # The status alone already means the request was refused.
+            text = ""
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = text
+        retry_after = response.headers.get("Retry-After")
+        lowered = text.casefold()
+        self._plogger.debug(
+            "refused with status 429: content-type=%s retry-after=%s body=%s phrases=%s",
+            response.headers.get("Content-Type"),
+            retry_after,
+            sanitize(data, frozenset()),
+            [phrase for phrase in _REFUSAL_PHRASES if phrase in lowered],
+        )
+        return AuthError(
+            f"Authentication failed (status 429, code {self._safe_error_code(data)}, "
+            f"retry-after {retry_after or 'none'}).",
+            detail="Authentication failed.",
+        )
+
+    def _safe_error_code(self, data: Any) -> str:
+        """Return the API error code in a response body, for logs and errors.
+
+        Only a code of the API's own format is returned: another value could be
+        text about the user.
+        """
+        if not isinstance(data, dict):
+            return "none"
+        raw = data.get("description") or data.get("Description")
+        if not isinstance(raw, str) or not raw.strip():
+            return "none"
+        code = self._normalize_error_code(raw)
+        return code if code in _ERROR_MESSAGES or _PV_CODE_RE.match(code) else "unknown"
 
     async def _error_message_from_response(self, response: aiohttp.ClientResponse) -> str | None:
         try:

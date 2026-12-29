@@ -515,12 +515,37 @@ async def test_start_reservation_start_now_uses_the_current_time(
 
 @pytest.mark.asyncio
 async def test_remove_favorite_sends_delete() -> None:
-    session = _SequenceSession([_FakeResponse({}, text_data="ok")])
+    session = _SequenceSession(
+        [
+            _FakeResponse([{"id": "fav-1", "name": "Car", "license_plate": "AB12CD"}]),
+            _FakeResponse({}, text_data="ok"),
+        ]
+    )
     provider = _provider_with_session(session)
     await provider.remove_favorite("fav-1")
 
-    assert session.calls[0]["method"] == "DELETE"
-    assert session.calls[0]["url"].endswith("/api/favorite/fav-1")
+    assert [call["method"] for call in session.calls] == ["GET", "DELETE"]
+    assert session.calls[1]["url"].endswith("/api/favorite/fav-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["remove", "update"])
+async def test_unknown_favorite_changes_nothing(action: str) -> None:
+    session = _SequenceSession(
+        [
+            _FakeResponse([{"id": "fav-1", "name": "Car", "license_plate": "AB12CD"}]),
+            _FakeResponse({"id": "x", "name": "New", "license_plate": "AB12CE"}, text_data="ok"),
+        ]
+    )
+    provider = _provider_with_session(session)
+
+    with pytest.raises(ValidationError, match="favorite_id was not found"):
+        if action == "remove":
+            await provider.remove_favorite("missing")
+        else:
+            await provider.update_favorite("missing", license_plate="AB12CE", name="New")
+
+    assert [call["method"] for call in session.calls] == ["GET"]
 
 
 @pytest.mark.asyncio

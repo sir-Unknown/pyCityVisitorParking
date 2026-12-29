@@ -33,6 +33,30 @@ def _provider(city: str) -> Provider:
 
 
 @pytest.mark.asyncio
+async def test_unknown_ids_are_invalid_input() -> None:
+    """The demo refuses an unknown ID like the real providers and changes nothing."""
+    provider = _provider("Den Haag Demo")
+    await provider.add_favorite("AB12CD", name="Car")
+    reservations = await provider.list_reservations()
+    favorites = await provider.list_favorites()
+    later = NOW + timedelta(hours=1)
+
+    with pytest.raises(ValidationError, match="reservation_id was not found"):
+        await provider.update_reservation("missing", end_time=later)
+    with pytest.raises(ValidationError, match="reservation_id was not found"):
+        await provider.end_reservation("missing", end_time=later)
+    with pytest.raises(ValidationError, match="favorite_id was not found"):
+        await provider.update_favorite("missing", name="x")
+    with pytest.raises(ValidationError, match="favorite_id was not found"):
+        await provider.remove_favorite("missing")
+
+    assert await provider.list_reservations() == reservations
+    assert await provider.list_favorites() == favorites
+    await provider.remove_favorite("AB12CD")
+    assert "AB12CD" not in [favorite.id for favorite in await provider.list_favorites()]
+
+
+@pytest.mark.asyncio
 async def test_rotterdam_demo_targets_have_their_own_paid_hours() -> None:
     provider = _provider("Rotterdam Demo")
     targets = await provider.list_reservation_targets()

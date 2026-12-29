@@ -205,6 +205,8 @@ Mapping table (based on `amsterdam.json` sample):
 - Rejected credentials raise `AuthError`.
 - An unknown `machine_number`, or one outside the permit's zones, raises
   `ValidationError`.
+- `update_favorite` and `remove_favorite` first read the favorite list. An
+  unknown `favorite_id` raises `ValidationError` without changing anything.
 - Reservation updates other than `end_time` raise `ProviderError` with
   `error_code=not_supported`.
 

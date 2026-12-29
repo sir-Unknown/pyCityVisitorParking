@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `remove_favorite` raises `ValidationError` for a plate that is not a favorite; it was sent to the portal.
+
 ## 0.7.1
 
 - Breaking: the balance is reported in `Permit.balances` as one `MINUTE` balance instead of `remaining_balance` and `balance_unit`; the amount is unchanged.

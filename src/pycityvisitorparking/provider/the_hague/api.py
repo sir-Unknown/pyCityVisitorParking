@@ -363,16 +363,11 @@ class Provider(BaseProvider):
         favorite_id_value = self._require_id(favorite_id, "favorite_id")
         if license_plate is None and name is None:
             raise ValidationError("license_plate or name is required.")
-        existing = None
-        if license_plate is None or name is None:
-            existing = self._find_by_id(await self.list_favorites(), favorite_id_value)
-            if existing is None:
-                raise ValidationError("favorite_id was not found.")
-        plate_value = license_plate or (existing.license_plate if existing else None)
-        if plate_value is None:
-            raise ValidationError("license_plate is required.")
-        normalized_plate = self._normalize_license_plate(plate_value)
-        name_value = name or (existing.name if existing else None) or normalized_plate
+        existing = self._find_by_id(await self.list_favorites(), favorite_id_value)
+        if existing is None:
+            raise ValidationError("favorite_id was not found.")
+        normalized_plate = self._normalize_license_plate(license_plate or existing.license_plate)
+        name_value = name or existing.name or normalized_plate
         payload = {"name": name_value, "license_plate": normalized_plate}
         data = await self._request_json(
             "PATCH",
@@ -388,6 +383,8 @@ class Provider(BaseProvider):
         """Remove a favorite."""
         self._plogger.operation_started("remove_favorite")
         favorite_id_value = self._require_id(favorite_id, "favorite_id")
+        if self._find_by_id(await self.list_favorites(), favorite_id_value) is None:
+            raise ValidationError("favorite_id was not found.")
         await self._request_text(
             "DELETE",
             f"{FAVORITE_ENDPOINT}/{favorite_id_value}",

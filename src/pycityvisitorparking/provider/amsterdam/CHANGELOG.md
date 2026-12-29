@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An unknown `favorite_id` raises `ValidationError` in `update_favorite` (was `NotFoundError`) and in `remove_favorite`, which now checks the favorite list before it sends the request.
+
 ## 0.7.4
 
 - Favorite edits create and confirm the replacement before removing the original. A rejected replacement no longer deletes the original.

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from pycityvisitorparking.exceptions import NotFoundError, ProviderError, ValidationError
+from pycityvisitorparking.exceptions import ProviderError, ValidationError
 from pycityvisitorparking.models import Favorite
 from pycityvisitorparking.provider.loader import ProviderManifest
 
@@ -85,10 +85,36 @@ async def test_update_favorite_unknown_id_changes_nothing() -> None:
     favorites = [Favorite(id="old", name="TEST", license_plate="AA12BB")]
     provider, calls = _provider(favorites)
 
-    with pytest.raises(NotFoundError):
+    with pytest.raises(ValidationError, match="favorite_id was not found"):
         await provider.update_favorite("missing", name="x")
 
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_remove_favorite_deletes_only_that_favorite() -> None:
+    favorites = [
+        Favorite(id="old", name="TEST", license_plate="AA12BB"),
+        Favorite(id="other", name="Other", license_plate="AA12CC"),
+    ]
+    provider, calls = _provider(favorites)
+
+    await provider.remove_favorite("old")
+
+    assert [kind for kind, _ in calls] == ["delete"]
+    assert [item.id for item in favorites] == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_remove_favorite_unknown_id_sends_nothing() -> None:
+    favorites = [Favorite(id="old", name="TEST", license_plate="AA12BB")]
+    provider, calls = _provider(favorites)
+
+    with pytest.raises(ValidationError, match="favorite_id was not found"):
+        await provider.remove_favorite("missing")
+
+    assert calls == []
+    assert [item.id for item in favorites] == ["old"]
 
 
 @pytest.mark.asyncio

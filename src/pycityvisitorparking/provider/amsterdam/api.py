@@ -17,7 +17,6 @@ import aiohttp
 from ...exceptions import (
     AuthError,
     ErrorCode,
-    NotFoundError,
     ProviderError,
     ServiceUnavailableError,
     ValidationError,
@@ -544,12 +543,9 @@ class Provider(BaseProvider):
         """Create and confirm the replacement before removing the old favorite."""
         favorite_id_value = self._require_id(favorite_id, "favorite_id")
         favorites = await self.list_favorites()
-        current = next(
-            (item for item in favorites if item.id == favorite_id_value),
-            None,
-        )
+        current = self._find_by_id(favorites, favorite_id_value)
         if current is None:
-            raise NotFoundError("Favorite was not found.")
+            raise ValidationError("favorite_id was not found.")
         new_plate = (
             self._normalize_license_plate(license_plate)
             if license_plate is not None
@@ -563,7 +559,7 @@ class Provider(BaseProvider):
             new_name,
             existing_ids=frozenset(item.id for item in favorites),
         )
-        await self.remove_favorite(current.id)
+        await self._delete_favorite(current.id)
         self._plogger.operation_completed("update_favorite")
         return favorite
 
@@ -571,13 +567,18 @@ class Provider(BaseProvider):
         """Remove a favorite."""
         self._plogger.operation_started("remove_favorite")
         favorite_id_value = self._require_id(favorite_id, "favorite_id")
+        if self._find_by_id(await self.list_favorites(), favorite_id_value) is None:
+            raise ValidationError("favorite_id was not found.")
+        await self._delete_favorite(favorite_id_value)
+        self._plogger.operation_completed("remove_favorite")
+
+    async def _delete_favorite(self, favorite_id: str) -> None:
         await self._request_text(
             "DELETE",
-            FAVORITE_DELETE_ENDPOINT.format(favorite_id=favorite_id_value),
+            FAVORITE_DELETE_ENDPOINT.format(favorite_id=favorite_id),
             allow_reauth=True,
             auth_required=True,
         )
-        self._plogger.operation_completed("remove_favorite")
 
     async def _request_json(
         self,

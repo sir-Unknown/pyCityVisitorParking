@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Amsterdam: an unknown `favorite_id` raises `ValidationError`, like the other providers that check it. `update_favorite` raised `NotFoundError`, which callers could not tell apart from an HTTP 404, and `remove_favorite` sent the id to the portal unchecked.
+
 ## 0.7.5
 
 - The Hague: the error for a request refused with HTTP 429 names the API's error code and the `Retry-After` header, and the debug log shows the structure of the answer and the known phrases in it, never its text. This shows whether wrong credentials can be told apart from too many requests; both still raise `AuthError`.

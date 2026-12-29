@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An unknown `reservation_id` or `favorite_id` raises `ValidationError`, like the real providers. It was a `ProviderError`, and `remove_favorite` accepted any id.
+
 ## 0.7.1
 
 - Add an Amsterdam demo permit ("Amsterdam Demo"): a `MINUTE` and a `EURO` balance, default parking machine `19850` as the listed reservation target with paid hours (Monday–Saturday 09:00–24:00, Sunday 12:00–24:00) that are also the permit's. Like the real provider it uses `free_input`: any other parking machine number is accepted as `reservation_target_id`, is listed once a reservation uses it, and is paid until 21:00 (Sunday from noon).

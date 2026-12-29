@@ -66,7 +66,8 @@ implementation into smaller modules:
 - `Permit.paid_hours` includes only paid `BlockTimes` where `IsFree`
   is not `true`.
 - Reservations come from `PermitMedias[*].ActiveReservations`.
-- Favorites come from `PermitMedias[*].LicensePlates`.
+- Favorites come from `PermitMedias[*].LicensePlates`. Removing one that is not
+  in that list raises `ValidationError` without changing anything.
 
 ## Time handling
 

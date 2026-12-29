@@ -66,7 +66,9 @@ Recommended endpoints:
   set to `true` are filtered out.
 - Reservations map directly to `Reservation` fields; `reservation_target_id` is
   always `None`.
-- Favorites map directly to `Favorite` fields.
+- Favorites map directly to `Favorite` fields. `update_favorite` and
+  `remove_favorite` first read the favorite list; an unknown `favorite_id`
+  raises `ValidationError` without changing anything.
 
 ## Reservation targets: parking zones
 

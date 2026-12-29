@@ -467,11 +467,11 @@ class Provider(BaseProvider):
             favorites = self._mapper.favorites_from_permit(
                 await self._fetch_base(operation="remove_favorite")
             )
-            found = next(
-                (favorite for favorite in favorites if favorite.license_plate == normalized_plate),
-                None,
-            )
-            name_value = (found and found.name) or normalized_plate
+            found = self._mapper.select_favorite(favorites, normalized_plate)
+            if found is None:
+                self._plogger.operation_failed("remove_favorite", "favorite_id not found")
+                raise ValidationError("favorite_id was not found.")
+            name_value = found.name or normalized_plate
             if self._state.permit_media_type_id is None or self._state.permit_media_code is None:
                 raise ProviderError("Permit media defaults are missing.")
             payload = {

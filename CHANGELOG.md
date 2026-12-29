@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Amsterdam: an unknown `favorite_id` raises `ValidationError`, like the other providers that check it. `update_favorite` raised `NotFoundError`, which callers could not tell apart from an HTTP 404, and `remove_favorite` sent the id to the portal unchecked.
+- An unknown `favorite_id` raises `ValidationError` for every provider, before anything is changed. Amsterdam's `update_favorite` raised `NotFoundError`, which callers could not tell apart from an HTTP 404. Amsterdam, The Hague and DVS Portal sent the id of `remove_favorite` to the portal unchecked, and The Hague also that of an `update_favorite` with both a plate and a name.
+- Demo: an unknown `reservation_id` or `favorite_id` raises `ValidationError` instead of `ProviderError`, and `remove_favorite` no longer accepts an unknown id.
 
 ## 0.7.5
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An unknown `favorite_id` raises `ValidationError` before anything is sent, also in `remove_favorite` and when `update_favorite` gets both a plate and a name.
+
 ## 0.7.5
 
 - A request refused with HTTP 429 still raises `AuthError`, but its message now holds the API's error code and the `Retry-After` header. The debug log also shows the structure of the answer, with values only by type, and which known phrases (such as `rate limit` or `credentials`) it contains. The API answers 429 to wrong credentials and possibly to too many requests; this shows whether the two can be told apart.

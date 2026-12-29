@@ -11,6 +11,7 @@ from pycityvisitorparking.exceptions import (
     ErrorCode,
     ProviderError,
     ServiceUnavailableError,
+    ValidationError,
 )
 from pycityvisitorparking.models import Balance, PaidHoursBlock, Reservation
 from pycityvisitorparking.provider.dvsportal.api import Provider
@@ -999,6 +1000,9 @@ async def test_add_and_remove_favorite_payloads(
             ],
             "BlockTimes": [],
         }
+        with pytest.raises(ValidationError, match="favorite_id was not found"):
+            await provider.remove_favorite("XX99XX")
+        assert remove_captured == {}
         await provider.remove_favorite("ab-12 cd")
 
     assert add_captured["json"]["licensePlate"]["Value"] == "AB12CD"

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from ...exceptions import ErrorCode, NotFoundError, ProviderError, ValidationError
+from ...exceptions import ErrorCode, NotFoundError, ValidationError
 from ...models import (
     RESERVATION_TARGET_SELECTION_FREE_INPUT,
     Balance,
@@ -450,7 +450,7 @@ class Provider(BaseProvider):
                 if name is not None:
                     r["name"] = name
                 return self._map_reservation(r)
-        raise ProviderError(f"Reservation {reservation_id!r} not found.")
+        raise ValidationError("reservation_id was not found.")
 
     async def end_reservation(
         self,
@@ -463,7 +463,7 @@ class Provider(BaseProvider):
                 r["end_time"] = self._format_utc_timestamp(self._normalize_datetime(end_time))
                 reservations.pop(i)
                 return self._map_reservation(r)
-        raise ProviderError(f"Reservation {reservation_id!r} not found.")
+        raise ValidationError("reservation_id was not found.")
 
     def _map_reservation(self, r: dict[str, str | None]) -> Reservation:
         return Reservation(
@@ -506,7 +506,11 @@ class Provider(BaseProvider):
                 if name is not None:
                     f["name"] = name
                 return Favorite(id=f["id"], name=f["name"], license_plate=f["license_plate"])
-        raise ProviderError(f"Favorite {favorite_id!r} not found.")
+        raise ValidationError("favorite_id was not found.")
 
     async def remove_favorite(self, favorite_id: str) -> None:
-        self._favorites = [f for f in self._get_favorites() if f["id"] != favorite_id]
+        favorites = self._get_favorites()
+        remaining = [f for f in favorites if f["id"] != favorite_id]
+        if len(remaining) == len(favorites):
+            raise ValidationError("favorite_id was not found.")
+        self._favorites = remaining
